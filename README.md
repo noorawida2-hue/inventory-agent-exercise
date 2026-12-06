@@ -1,4 +1,4 @@
-# Inventory Agent · Stage 1
+# Inventory Agent · Exercises 1 and 2
 
 The Python service, tool schemas, and test instructions are documented in [Stage 2](STAGE2.md).
 The self-contained Colab agent and checkpoint setup are documented in [Stage 3](STAGE3.md).
@@ -61,6 +61,7 @@ The application server calls these security-invoker functions through the public
 | `inventory_sales(p_run_id, p_sku)` | Read dated demand, annotated one-offs, and units for an active SKU in the current run. |
 | `inventory_create_draft(p_run_id, p_supplier_id, p_request_key, p_lines)` | Accept a UUID request key and a JSON array of objects containing only `sku` and integer `quantity`. PostgreSQL calculates all prices, fees, and shipping. |
 | `inventory_send(p_run_id, p_order_id)` | Simulate sending an existing order and schedule arrival using the slowest line. Retries preserve the status and dates. |
+| `inventory_cancel_order(p_run_id, p_order_id)` | Cancel a sent, unreceived order in the current run, release its budget, and remove its scheduled receipt. Retrying an already cancelled order releases no additional budget. |
 | `inventory_record_decision(p_run_id, p_rationale)` | Store rationale for the current run. |
 
 Drafts reserve both budget and cumulative units. Sent and received orders retain those commitments. Only sent, unreceived quantities count as on order. The current run row serializes reservations, sends, receipts, and clock changes. An idempotent draft retry can reorder its lines and must preserve the supplier and quantities.
