@@ -122,3 +122,13 @@ The stockout tests now distinguish selling through from missing sales. An 80-rea
 
 All 46 pytest tests and 13 subtests passed, as did the nine isolated notebook tests. The regenerated notebook passed schema, syntax and cleared-output checks. The planning change required no migration. Hosted Supabase, live OpenAI and the Gradio browser were outside this verification run.
 
+### Pre-Task-5 audit of the 520-ream reference
+
+The pre-Task-4 service from commit `7570220` and the Task 4 service from `ee1994f` ran against the same fresh disruption scenario on isolated PostgreSQL. The fixture starts March 1 with 160 reams on hand, 40 reams of safety stock, no outstanding orders, a March 15 deadline, and $20,000 available. North's validated delay is 21 days against a two-day master lead. West's three-day lead gives a March 4 arrival. North would arrive March 22. Both revisions proposed one West order of **190 reams due March 4 for $1,079**, left **$18,921** available, and reported no remaining deadline shortage. The baseline forecast without a new order first showed unmet demand on March 8.
+
+The sales RPC returned **1,803 fulfilled reams from December 1 through February 28**, giving 20.0333… reams per day. Fifteen days through March 15 inclusive require exactly 300.5 reams. The requirement with safety stock is `300.5 + 40 − 160 = 180.5`, which rounds up to 190 in West's ten-ream packs. The supplier minimum and budget do not bind. The lead-time override determines which supplier can meet the deadline. It does not change the stock target. At the same horizon, on-hand stock and safety stock, a 520-ream pack quantity would require more than 42 and at most 42⅔ reams of daily demand, or **3,781–3,840 units over 90 days**. The reference does not supply a different demand input that would explain its quantity.
+
+An independent, rolled-back call to `public.inventory_create_draft` priced the 520-ream West basket at **$2,927.00**, matching the quote tool. West has no PAPER price break. The database multiplies 520 by $5.60 for $2,912.00, adds the $15.00 order fee, and waives the $25.00 shipping charge because merchandise exceeds $500.00. The $2,937 reference exceeds the database result by $10.00. The audit found no Task 4 logic defect and changed no production code, fixture, migration, or notebook.
+
+With the added fixture and pricing regression, all 47 pytest tests and 13 subtests passed. Notebook regeneration produced an identical file, and all 18 code cells passed syntax and cleared-output checks.
+

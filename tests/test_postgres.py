@@ -220,6 +220,45 @@ class PostgresTests(unittest.TestCase):
         self.assertTrue(all(result["checks"].values()), result["checks"])
         return result
 
+    def test_disruption_reference_inputs_and_database_price_for_520_reams(self):
+        operator, service, _, run = self.scenario("disruption")
+        snapshot = service.list_inventory()
+        self.assertEqual((snapshot["state"]["sim_date"], snapshot["state"]["deadline"], snapshot["remaining_budget"]),
+                         ("2026-03-01", "2026-03-15", "20000.00"))
+        self.assertEqual(snapshot["orders"], [])
+        paper = snapshot["products"][0]
+        self.assertEqual((paper["sku"], paper["on_hand"], paper["safety_stock"], paper["scheduled_receipts"]),
+                         ("PAPER", 160, 40, []))
+        demand = service.estimate_demand("PAPER")
+        self.assertEqual((demand["from"], demand["through"], demand["calendar_days"], demand["units"]),
+                         ("2025-12-01", "2026-02-28", 90, 1803))
+
+        options = service.get_supplier_options("PAPER", {
+            "supplier_id": "north", "message_id": "scenario:disruption", "reported_lead_days": 21,
+        })
+        north, west = options
+        self.assertEqual((north["lead_days"], north["effective_lead_days"], west["effective_lead_days"]), (2, 21, 3))
+        self.assertEqual((west["pack"], west["moq"], west["unit_price"], west["order_fee"],
+                          west["shipping_fee"], west["free_shipping_at"], west["price_breaks"]),
+                         (10, 20, "5.60", "15.00", "25.00", "500.00", []))
+        result = service.plan_orders()
+        self.assertEqual(result["orders"][0]["lines"], [{"sku": "PAPER", "quantity": 190, "unit_price": "5.60"}])
+        self.assertEqual((result["total"], result["remaining_budget"]), ("1079.00", "18921.00"))
+        self.assertTrue(result["coverage_sufficient"])
+
+        lines = [{"sku": "PAPER", "quantity": 520}]
+        quote = service.order_total_cost("west", lines)
+        fields = ("merchandise", "order_fee", "shipping_fee", "total")
+        self.assertEqual(tuple(quote[key] for key in fields), ("2912.00", "15.00", "0.00", "2927.00"))
+        with operator.transaction(force_rollback=True):
+            operator.execute("set local role service_role")
+            draft = operator.execute(
+                "select merchandise, order_fee, shipping_fee, total from public.inventory_create_draft(%s,%s,%s,%s)",
+                (run, "west", uuid4(), self.pg.types.json.Jsonb(lines)),
+            ).fetchone()
+            self.assertEqual(tuple(str(draft[key]) for key in fields), tuple(quote[key] for key in fields))
+        self.assertEqual(self.order_count(), 0)
+
     def test_scenario_disruption_and_stock_lifecycle(self):
         from inventory_agent.agent import order_key
         from inventory_agent.scenarios import advance_and_receive
