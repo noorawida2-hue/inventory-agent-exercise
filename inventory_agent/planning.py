@@ -2,16 +2,34 @@
 
 from datetime import date, timedelta
 
-from .calculations import ZERO, basket, decimal, forecast, money, round_pack
+from .calculations import DEMAND_WINDOW_DAYS, ZERO, basket, decimal, forecast, money, project_stock, round_pack
+
+
+def shortage_periods(projection):
+    """Group adjacent days with unmet demand and report their combined quantity."""
+    periods = []
+    for day in projection:
+        if not day.unmet:
+            continue
+        if periods and day.day == periods[-1][1] + timedelta(days=1):
+            start, _, unmet = periods[-1]
+            periods[-1] = (start, day.day, unmet + day.unmet)
+        else:
+            periods.append((day.day, day.day, day.unmet))
+    return [{"from": start.isoformat(), "through": end.isoformat(),
+             "unmet_units": str(decimal(unmet) / DEMAND_WINDOW_DAYS)}
+            for start, end, unmet in periods]
 
 
 def plan(snapshot, demands):
     state = snapshot["state"]
     today = date.fromisoformat(state["sim_date"])
     deadline = date.fromisoformat(state["deadline"])
+    horizon = max(0, (deadline - today).days + 1)
     budget = max(ZERO, decimal(state["budget"]) - decimal(snapshot["reserved"]))
     outstanding = {}
     products = {}
+    baselines = {}
     urgency = []
     for row in snapshot["products"]:
         sku = row["sku"]
@@ -19,7 +37,8 @@ def plan(snapshot, demands):
         receipts = row["scheduled_receipts"]
         first = forecast(today, row["on_hand"], demands[sku], receipts)
         outstanding[sku] = first
-        if demands[sku]:
+        if demands[sku] and horizon:
+            baselines[sku] = list(project_stock(today, row["on_hand"], demands[sku], receipts, horizon))
             urgency.append((first or date.max, sku))
     groups = {}
     quotes = {}
@@ -27,14 +46,13 @@ def plan(snapshot, demands):
     explanations = []
     total = ZERO
 
-    for first, sku in sorted(urgency):
+    for _, sku in sorted(urgency):
         row = products[sku]
-        demand = decimal(demands[sku]) / 90
         options = [offer for offer in snapshot["offers"] if offer["sku"] == sku]
-        in_window = sum(receipt["quantity"] for receipt in row["scheduled_receipts"]
-                        if today.isoformat() <= receipt["due_on"] <= deadline.isoformat())
-        days = max(0, (deadline - today).days + 1)
-        need = max(ZERO, demand * days + row["safety_stock"] - row["on_hand"] - in_window)
+        baseline = baselines[sku]
+        unmet = sum(day.unmet for day in baseline)
+        safety = row["safety_stock"] * DEMAND_WINDOW_DAYS
+        safety_deficit = max(0, safety - baseline[-1].closing)
         choices = []
         considered = []
         for offer in options:
@@ -52,13 +70,16 @@ def plan(snapshot, demands):
             if prior and lead > lead_times[supplier]:
                 evidence["assessment"] = "Would delay a previously selected line"
                 continue
-            position = row["on_hand"] + row["on_order"]
-            if first > deadline and position > demand * lead + row["safety_stock"]:
+            if not unmet and all(day.closing > safety for day in baseline[:lead]):
                 evidence["assessment"] = "Stock above reorder point with no deadline stockout"
+                continue
+            recoverable = sum(day.unmet for day in baseline[lead:])
+            if not (recoverable or safety_deficit):
+                evidence["assessment"] = "Arrival cannot recover any remaining shortages or improve the closing safety buffer"
                 continue
             pack = offer["pack"]
             cap = row["cumulative_cap"] - row["reserved_units"]
-            target = max(offer["moq"], round_pack(need, pack))
+            target = max(offer["moq"], round_pack(decimal(recoverable + safety_deficit) / DEMAND_WINDOW_DAYS, pack))
             previous_cost = decimal(quotes[supplier]["total"]) if prior else ZERO
             evidence["assessment"] = "No feasible quantity under pack, minimum, cap and budget"
             for quantity in range(offer["moq"], cap + 1, pack):
@@ -70,13 +91,13 @@ def plan(snapshot, demands):
                 if total + change > budget:
                     continue
                 evidence["assessment"] = "Feasible quantities evaluated"
-                late_days = max(0, (due - first).days) if first != date.max else 0
-                # First avoid missed days, then minimize unfilled need and excess units.
-                rank = (late_days, max(0, target - quantity), max(0, quantity - target),
+                # Added units can cover shortages from this receipt date onward, in order.
+                residual = unmet - min(recoverable, quantity * DEMAND_WINDOW_DAYS)
+                rank = (residual, max(0, target - quantity), max(0, quantity - target),
                         change, due, supplier)
                 choices.append((rank, supplier, offer, quantity, quote, change, lead))
         if not choices:
-            if first <= deadline or need:
+            if unmet or safety_deficit:
                 explanations.append({"sku": sku, "reason": "No eligible basket added",
                                      "supplier_options": considered})
             continue
@@ -107,15 +128,20 @@ def plan(snapshot, demands):
         row = products[sku]
         receipt = planned_receipts.get(sku)
         receipts = row["scheduled_receipts"] + ([receipt] if receipt else [])
-        unfilled = forecast(today, row["on_hand"], demands[sku], receipts)
-        if unfilled and unfilled <= deadline:
-            gaps.append({"sku": sku, "stockout_on": unfilled.isoformat(),
+        remaining = shortage_periods(project_stock(today, row["on_hand"], demands[sku], receipts, horizon))
+        if remaining:
+            first_gap = remaining[0]["from"]
+            gaps.append({"sku": sku, "stockout_on": first_gap,
                          "planned_delivery": receipt["due_on"] if receipt else None,
-                         "before_planned_delivery": bool(receipt and unfilled.isoformat() < receipt["due_on"])})
+                         "before_planned_delivery": bool(receipt and first_gap < receipt["due_on"]),
+                         "scheduled_receipts": row["scheduled_receipts"],
+                         "shortage_periods": remaining})
 
     return {"run_id": state["run_id"], "deadline": deadline.isoformat(), "orders": orders, "total": money(total),
             "available_budget": money(budget), "remaining_budget": money(budget - total),
             "baseline_stockouts": {sku: day.isoformat() if day else None for sku, day in outstanding.items()},
-            "remaining_gaps_by_deadline": gaps, "explanations": explanations,
+            "remaining_gaps_by_deadline": gaps, "coverage_sufficient": not gaps,
+            "coverage_warning": "Proposed coverage remains insufficient through the deadline." if gaps else None,
+            "explanations": explanations,
             "method": "Urgency-first greedy heuristic; no global optimality guarantee"}
 

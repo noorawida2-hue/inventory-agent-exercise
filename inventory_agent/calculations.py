@@ -1,11 +1,13 @@
 """Pure inventory arithmetic shared by the service and its tests."""
 
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
 
 CENT = Decimal("0.01")
 ZERO = Decimal(0)
+DEMAND_WINDOW_DAYS = 90
 
 
 def decimal(value):
@@ -108,20 +110,29 @@ def pack_candidates(offer, annual, holding_rate, remaining):
     return sorted(candidates)
 
 
-def forecast(today, on_hand, demand_in_90_days, receipts, horizon=366):
-    """Scale by 90 so repeating daily averages do not shift depletion dates."""
-    if not demand_in_90_days:
-        return None
+@dataclass(frozen=True)
+class ProjectedDay:
+    day: date
+    closing: int
+    unmet: int
+
+
+def project_stock(today, on_hand, demand_in_90_days, receipts, horizon):
+    """Yield closing and unmet quantities scaled by 90. Receipts arrive before sales."""
     scheduled = defaultdict(int)
     for receipt in receipts:
         due = date.fromisoformat(receipt["due_on"])
-        if due >= today:
-            scheduled[due] += receipt["quantity"]
-    balance = on_hand * 90
+        scheduled[due] += receipt["quantity"]
+    balance = on_hand * DEMAND_WINDOW_DAYS
     for offset in range(horizon):
         current = today + timedelta(days=offset)
-        balance += scheduled[current] * 90 - demand_in_90_days
-        if balance <= 0:
-            return current
-    return None
+        balance += scheduled[current] * DEMAND_WINDOW_DAYS - demand_in_90_days
+        yield ProjectedDay(current, max(0, balance), max(0, -balance))
+        balance = max(0, balance)
+
+
+def forecast(today, on_hand, demand_in_90_days, receipts, horizon=366):
+    """Return the first day with unmet demand, including partial shortages."""
+    return next((day.day for day in project_stock(today, on_hand, demand_in_90_days, receipts, horizon)
+                 if day.unmet), None)
 

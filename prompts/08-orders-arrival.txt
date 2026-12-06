@@ -1,0 +1,208 @@
+Implement Exercise 2, Task 4: Orders Count From the Day They Arrive.
+
+Continue working on the existing `exercise-2-inventory-extension` Git branch in the `inventory-agent-exercise` repository.
+
+Exercise 2 Tasks 1, 2, and 3 have already been implemented and committed. Task 2 introduced daily sales and unmet-demand tracking. Task 3 introduced reproducible random supplier messages and lead-time overrides.
+
+Preserve all previous work. Do not start Task 5.
+
+## Goal
+
+Fix the inventory planning logic so that outstanding purchase orders count as available inventory only from their actual scheduled arrival dates.
+
+The two main tools requiring correction are:
+
+- `reorder_point`
+- `plan_orders`
+
+A purchase order arriving after stock runs out must not be treated as if its quantity is available today.
+
+The implementation must remain compatible with the existing database, LangGraph agent, Gradio UI, and self-contained Colab notebook.
+
+## 1. Inspect the existing implementation
+
+Before editing, inspect:
+
+- `inventory_agent/inventory_tools.py` or the corresponding current service modules.
+- `reorder_point`.
+- `plan_orders`.
+- `project_stockout` / `predict_stockout`.
+- Scheduled purchase-order receipts.
+- The current stock and sales simulation.
+- Existing lead-time overrides.
+- Existing migration files and integration tests.
+
+Identify every place where `on_hand + on_order` incorrectly treats future receipts as immediately available.
+
+Do not simply subtract all outstanding orders. Replace the calculation with date-aware stock projection.
+
+## 2. Fix reorder_point
+
+Update `reorder_point` so it accounts for when outstanding orders actually arrive.
+
+Requirements:
+
+1. Begin with actual on-hand inventory.
+2. Consider scheduled receipts only on their actual due dates.
+3. Account for expected demand before each receipt.
+4. Determine whether stock is insufficient before the next feasible replenishment.
+5. Preserve the established safety-stock policy.
+6. Respect the selected supplier's effective lead time, including validated delay overrides.
+7. Do not treat a late purchase order as current inventory.
+8. Return clear, useful explanations about any inventory shortage or timing conflict.
+
+### Mandatory acceptance test A
+
+Use the exact scenario required by the instructor:
+
+- Simulated date: March 1, 2026.
+- SKU: PAPER.
+- Current on-hand inventory: 80 reams.
+- Existing sent purchase order: 200 reams.
+- Existing order due date: March 12, 2026.
+- Replenishment supplier lead time: 3 days.
+- Paper stockout is projected for March 5.
+
+Expected:
+
+`reorder_point` must report that PAPER is below its reorder point and requires attention.
+
+It must not treat the 200 reams arriving on March 12 as available on March 1.
+
+Verify the response with an automated test.
+
+## 3. Fix plan_orders
+
+Update `plan_orders` so it evaluates whether inventory is sufficient across time, not merely in aggregate.
+
+Requirements:
+
+1. Evaluate inventory chronologically from the simulated date to the deadline.
+2. Subtract demand on the appropriate simulated days.
+3. Add scheduled receipts only when they actually arrive.
+4. Respect the convention introduced in Task 2: deliveries arrive before sales on their due dates.
+5. Detect shortages that occur before future purchase orders arrive.
+6. Determine whether additional replenishment can prevent or reduce the shortage.
+7. Never claim that a late order protects inventory during earlier days.
+8. Continue respecting supplier lead times, MOQ, pack sizes, pricing, cumulative quantity caps and the shared budget.
+9. Report remaining shortages or unavoidable delivery gaps accurately.
+10. Preserve the explainable urgency-first greedy heuristic. Do not claim global optimization.
+
+### Mandatory acceptance test B
+
+Use the instructor's exact test:
+
+- Simulated date: March 1, 2026.
+- SKU: PAPER.
+- On-hand inventory: 160 reams.
+- Existing sent order: 200 reams.
+- Existing order due date: March 12, 2026.
+- Remaining purchasing budget: $300.
+- Deadline: March 15, 2026.
+
+Expected:
+
+`plan_orders` must explicitly warn that the proposed coverage remains insufficient for the deadline.
+
+The existing order must not hide the shortage that occurs before its arrival.
+
+Verify that the tool explains the remaining gap rather than incorrectly reporting full coverage.
+
+### Mandatory acceptance test C
+
+Repeat test B with the previously sent order removed.
+
+Confirm that the planning result is consistent with the actual dated inventory events and that the new behavior correctly distinguishes these two scenarios.
+
+## 4. Preserve behavior without outstanding orders
+
+The instructor requires previous results to remain unchanged when no purchase orders are outstanding.
+
+Specifically, in the disruption scenario with North's reported delay, the expected plan proposes 520 PAPER reams from West.
+
+The instructor's reference states a delivered cost of $2,937. Independently verify this against the repository's authoritative pricing rules. If the reference amount conflicts with actual deterministic tool pricing, document the discrepancy instead of hardcoding or manipulating the result to force agreement.
+
+Do not change the established purchasing constraints or price calculations merely to make a test pass.
+
+## 5. Additional edge cases
+
+Add tests covering:
+
+- An order arriving before stockout.
+- An order arriving after stockout.
+- An order arriving after March 15.
+- Multiple scheduled orders with different due dates.
+- An order arriving on the same day that sales are processed.
+- No pending orders.
+- An already received order that must not be counted again.
+- Shortage periods that cannot be avoided even by placing a new order.
+- Budget limitations that prevent full replenishment.
+- Lead-time overrides from Task 3.
+- Repeated calculations producing consistent results.
+
+Ensure that `predict_stockout`, `reorder_point`, and `plan_orders` use compatible date conventions.
+
+## 6. Architecture and security
+
+- Reuse the existing InventoryService and LangGraph graph.
+- Keep the original 13 model-facing tools.
+- Do not expose SQL execution, credentials, scenario reset or clock advancement as model tools.
+- Preserve all order validation, budget and quantity-cap enforcement in PostgreSQL.
+- Preserve purchase-order idempotency.
+- Keep the existing random supplier message and daily sales implementations working.
+- Do not alter historical sale records to conceal a planning error.
+- Use a new numbered migration ONLY if database changes are required.
+- Never rewrite previously applied migrations.
+- Do not modify hosted Supabase scenario data for testing.
+
+## 7. Tests and documentation
+
+Save this entire implementation prompt as:
+
+`prompts/08-orders-arrival.txt`
+
+Then:
+
+1. Add focused unit tests for both corrected tools.
+2. Add isolated PostgreSQL integration tests where applicable.
+3. Run the instructor's mandatory test cases.
+4. Run `python -m pytest -q`.
+5. Verify that all previous Task 1–3 tests remain passing.
+6. Regenerate the self-contained Colab notebook using the existing generator.
+7. Validate notebook schema and Python syntax.
+8. Confirm all notebook outputs and execution counts are cleared.
+9. Update README and relevant documentation with the new date-aware inventory calculations.
+10. Document how outstanding orders are handled differently before and after arrival.
+11. Update the run log with observed results, failures and limitations.
+12. Perform a repository-wide secret scan.
+
+## 8. Git and completion
+
+After successful implementation and validation:
+
+- Commit the changes on `exercise-2-inventory-extension`.
+- Use the commit message:
+
+`Exercise 2 Task 4: account for order arrival dates`
+
+- Verify the working tree is clean.
+- Do not push to GitHub yet.
+- Do not start Task 5.
+
+## Final report
+
+Provide:
+
+1. Changed files.
+2. Any new migration and whether it was applied locally or to hosted Supabase.
+3. Exact `reorder_point` result for the 80-on-hand / 200-due-March-12 example.
+4. Exact `plan_orders` result for the 160-on-hand / 200-due-March-12 / $300-budget example.
+5. Comparison with the no-outstanding-order case.
+6. Confirmation of delivery-before-sales behavior.
+7. Tests covering late arrivals and unavoidable gaps.
+8. Full pytest results.
+9. Notebook regeneration and validation results.
+10. Remaining live verification limitations.
+11. Git commit hash and branch status.
+
+Do not claim that hosted Supabase, a live OpenAI model, or a live Gradio browser was tested unless those tests actually ran.

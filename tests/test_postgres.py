@@ -231,6 +231,7 @@ class PostgresTests(unittest.TestCase):
         plan = service.plan_orders()
         basket = plan["orders"][0]
         self.assertEqual((basket["supplier_id"], basket["due_on"]), ("west", "2026-03-04"))
+        self.assertEqual((basket["lines"][0]["quantity"], basket["total"]), (190, "1079.00"))
         lines = [{key: row[key] for key in ("sku", "quantity")} for row in basket["lines"]]
         quantity = lines[0]["quantity"]
         key = order_key(run, "disruption", "west")
@@ -302,9 +303,30 @@ class PostgresTests(unittest.TestCase):
         self.assertEqual(sales["2026-03-08"], (20, 0))
         self.assertEqual(sales["2026-03-09"], (22, 0))
         self.assertEqual(service.list_inventory()["products"][0]["on_hand"], 78)
+        self.assertEqual(service.list_inventory()["products"][0]["scheduled_receipts"], [])
         order = service.list_inventory()["orders"][0]
         self.assertEqual((order["status"], order["received_on"]), ("received", "2026-03-09"))
         self.assertEqual(operator.execute("select inventory.receive_due(%s) as count", (run,)).fetchone()["count"], 0)
+
+    def test_planning_uses_dated_rpc_receipts_and_matches_database_prices(self):
+        operator, service, _, run = self.scenario("disruption")
+        key = str(uuid4())
+        order = service.create_purchase_order(run, "west", key, [{"sku": "PAPER", "quantity": 200}])
+        service.send_purchase_order(run, order["order_id"])
+        # Set up a late arrival in the isolated fixture without changing sales or supplier terms.
+        operator.execute("update inventory.purchase_orders set due_on = date '2026-03-12' where order_id = %s",
+                         (order["order_id"],))
+        stock = service.list_inventory()["products"][0]
+        self.assertEqual((stock["on_hand"], stock["scheduled_receipts"]),
+                         (160, [{"due_on": "2026-03-12", "quantity": 200}]))
+        self.assertEqual(service.predict_stockout("PAPER")["stockout_on"], "2026-03-08")
+        plan = service.plan_orders()
+        self.assertEqual(plan["orders"][0]["lines"][0]["quantity"], 70)
+        self.assertTrue(plan["coverage_sufficient"])
+        lines = [{"sku": "PAPER", "quantity": 520}]
+        quote = service.order_total_cost("west", lines)
+        draft = service.create_purchase_order(run, "west", str(uuid4()), lines)
+        self.assertEqual((quote["total"], draft["total"]), ("2927.00", "2927.00"))
 
     def test_all_active_skus_zero_demand_and_clock_permissions(self):
         from inventory_agent.scenarios import advance_and_receive

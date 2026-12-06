@@ -4,7 +4,9 @@ from datetime import date, timedelta
 from decimal import localcontext
 from uuid import UUID
 
-from .calculations import ZERO, basket, decimal, forecast, money, pack_candidates, unit_price
+from .calculations import (
+    DEMAND_WINDOW_DAYS, ZERO, basket, decimal, forecast, money, pack_candidates, project_stock, unit_price,
+)
 
 
 class InventoryService:
@@ -148,12 +150,30 @@ class InventoryService:
         snapshot = self._snapshot()
         row = self._product(snapshot, sku)
         offer = self._offer(snapshot, sku, supplier_id)
-        units, _, _ = self._demand(snapshot, sku, exclude_sale_ids)
+        units, _, today = self._demand(snapshot, sku, exclude_sale_ids)
         lead = offer["effective_lead_days"]
-        point = decimal(units * lead) / 90 + row["safety_stock"]
-        position = row["on_hand"] + row["on_order"]
-        return {"reorder_point": str(point), "inventory_position": position,
-                "lead_days": lead, "at_or_below_reorder_point": position <= point}
+        receipts = row["scheduled_receipts"]
+        days = list(project_stock(today, row["on_hand"], units, receipts, lead))
+        safety = row["safety_stock"] * DEMAND_WINDOW_DAYS
+        breach = next((day.day for day in days if day.closing <= safety), None)
+        stockout = forecast(today, row["on_hand"], units, receipts)
+        arrival = today + timedelta(days=lead)
+        position = row["on_hand"] + sum(r["quantity"] for r in receipts if r["due_on"] == today.isoformat())
+        return {
+            "reorder_point": str(decimal(units * lead) / DEMAND_WINDOW_DAYS + row["safety_stock"]),
+            "inventory_position": position,
+            "lead_days": lead,
+            "master_lead_days": offer["lead_days"],
+            "earliest_replenishment_on": arrival.isoformat(),
+            "minimum_on_hand_before_replenishment": str(decimal(min(day.closing for day in days)) / DEMAND_WINDOW_DAYS),
+            "safety_threshold_reached_on": breach.isoformat() if breach else None,
+            "projected_stockout_on": stockout.isoformat() if stockout else None,
+            "at_or_below_reorder_point": breach is not None,
+            "explanation": (
+                f"Projected stock reaches or falls below the safety buffer on {breach}, before replenishment can arrive."
+                if breach else "Projected stock stays above the safety buffer until replenishment can arrive."
+            ),
+        }
 
     def predict_stockout(self, sku, exclude_sale_ids=()):
         snapshot = self._snapshot()

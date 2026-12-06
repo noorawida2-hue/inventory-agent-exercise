@@ -103,3 +103,22 @@ The Task 2 same-day receipt test now uses seed `11` to preserve its March 9 West
 
 All 41 pytest tests and 11 subtests passed. All nine isolated notebook tests passed, including the PostgreSQL checkpoint test. The migration and database tests ran on isolated PostgreSQL. Gradio callbacks and model behavior were exercised with mocks. Hosted Supabase, live OpenAI behavior, and the Task 3 browser session were not exercised.
 
+## Exercise 2 Task 4 run log
+
+The instructor examples use projected demand of 20 PAPER reams a day. On March 1, with 80 on hand and 200 due March 12, West's three-day lead gave a reorder point of 100 and an earliest new arrival on March 4. The projected stock reached the 40-ream safety threshold on March 2, fell to 20 before replenishment, and first had unmet demand on March 5. `reorder_point` flagged it for attention.
+
+With 160 on hand, a $300 remaining budget, and a March 15 deadline, both examples proposed 40 reams from West, due March 4, for $264 with $36 remaining. Both returned the warning “Proposed coverage remains insufficient through the deadline.”
+
+| Existing receipts | Remaining PAPER shortage |
+| --- | --- |
+| 200 due March 12 | March 11 only, 20 unmet reams. The March 12 receipt restores coverage from then on. |
+| None, with the same $300 remaining budget | March 11–15, 100 unmet reams. |
+
+The isolated PostgreSQL test also used the unmodified seed sales. At 1,803 units over 90 days, projected daily demand is slightly above 20. With 160 on hand and a 200-ream receipt due March 12, the first partial stockout is March 8. With the database fixture's ample budget the planner proposed 70 additional reams and covered that gap.
+
+The checked-in disruption fixture with no outstanding orders still proposes 190 West reams for $1,079. The seeded forecast calls for 300.5 reams through March 15, plus 40 safety stock, less 160 on hand. West's 10-ream pack rounds the 180.5 shortfall to 190. The instructor's 520-ream quantity differs from this fixture. Pricing 520 reams through the quote tool and the PostgreSQL draft RPC gives $2,927 in both, from $2,912 merchandise plus a $15 order fee and waived shipping. The reference price of $2,937 is $10 higher than the repository's price.
+
+The stockout tests now distinguish selling through from missing sales. An 80-ream balance at 20 per day sells through on March 4. A March 5 delivery arrives before sales and prevents a March 5 shortage. A March 6 delivery leaves March 5 uncovered. Additional tests cover multiple deliveries, receipts beyond the deadline, unavoidable shortages before a new delivery, and exclusion of already received orders from scheduled receipts.
+
+All 46 pytest tests and 13 subtests passed, as did the nine isolated notebook tests. The regenerated notebook passed schema, syntax and cleared-output checks. The planning change required no migration. Hosted Supabase, live OpenAI and the Gradio browser were outside this verification run.
+

@@ -77,6 +77,14 @@ Each elapsed day gets one history row per active SKU. `units` is fulfilled sales
 
 Both interfaces call the same operator function with the expected starting date. A repeat with an already processed starting date is rejected. The run lock and daily history key prevent overlapping writes, and a failed advance rolls back its sales, receipts, and clock changes together.
 
+## Planning with scheduled arrivals
+
+`predict_stockout`, `reorder_point`, and `plan_orders` start with physical on-hand stock and add sent orders on their due dates before projected sales. A stockout is the first day with any unmet demand. If stock sells through exactly, the next day's demand can still be served by a delivery that arrives that day. Received orders are already in on-hand stock. Drafts reserve budget and quantity without adding receipts.
+
+`reorder_point` checks the daily closing balance against the safety buffer until a new order from the selected supplier can arrive. Its `inventory_position` is the stock available today, including any receipts due today. The general inventory snapshot's `inventory_position` still includes outstanding orders and is useful as an aggregate, while coverage depends on their dates.
+
+`plan_orders` evaluates scheduled and proposed receipts chronologically through the deadline. It prioritizes urgent shortages, respects pack, minimum, budget, and cap rules, and reports remaining shortage periods and unmet units. Missed sales are lost on their original dates. A later delivery serves later demand. See the [Task 4 run log](STAGE4.md#exercise-2-task-4-run-log) for the instructor examples and the pricing comparison.
+
 ## Supplier messages
 
 Apply [migration 08](migrations/08_supplier_events.sql) after migration 07 before using the seeded reset controls. The operator database identity needs permission to execute the seeded reset function. Set **Supplier message seed** in Gradio or `SUPPLIER_MESSAGE_SEED` in the Colab reset cell. The seed defaults to `0` and accepts integers from −2147483648 to 2147483647.

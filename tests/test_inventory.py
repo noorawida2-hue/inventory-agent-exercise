@@ -135,14 +135,75 @@ class ServiceTests(unittest.TestCase):
             service.create_purchase_order(self.client.run, "north", str(uuid4()), [line])
 
     def test_scheduled_receipts_and_reorder_point(self):
-        receipt = {"due_on": "2026-03-04", "quantity": 100}
+        receipt = {"due_on": "2026-03-02", "quantity": 100}
         service = self.make(rows=[product("PAPER", on_hand=80, receipts=[receipt])],
                             sales={"PAPER": [sale("2026-02-28", 1800)]})
-        self.assertEqual(service.predict_stockout("PAPER")["stockout_on"], "2026-03-09")
-        self.assertEqual(service.reorder_point("PAPER", "north")["reorder_point"], "100")
-        self.assertEqual(service.reorder_point("PAPER", "north")["inventory_position"], 180)
+        self.assertEqual(service.predict_stockout("PAPER")["stockout_on"], "2026-03-10")
+        self.assertFalse(service.reorder_point("PAPER", "north")["at_or_below_reorder_point"])
         receipt["due_on"] = "2026-03-05"
+        self.assertEqual(service.predict_stockout("PAPER")["stockout_on"], "2026-03-10")
+        receipt["due_on"] = "2026-03-06"
+        self.assertEqual(service.predict_stockout("PAPER")["stockout_on"], "2026-03-05")
+
+    def paper_arrival_case(self, on_hand, receipts, reserved=0, units=1800):
+        return self.make(
+            rows=[product("PAPER", on_hand=on_hand, receipts=receipts,
+                          reserved=sum(receipt["quantity"] for receipt in receipts))],
+            offers=[offer("PAPER", "north", "5", 15, 25, 500, lead=2, effective=21),
+                    offer("PAPER", "west", "5.60", 15, 25, 500)],
+            sales={"PAPER": [sale("2026-02-28", units)]}, reserved=reserved,
+        )
+
+    def test_instructor_reorder_point_counts_late_order_only_on_march_12(self):
+        service = self.paper_arrival_case(80, [{"due_on": "2026-03-12", "quantity": 200}])
+        self.assertEqual(service.reorder_point("PAPER", "west"), {
+            "reorder_point": "100", "inventory_position": 80, "lead_days": 3, "master_lead_days": 3,
+            "earliest_replenishment_on": "2026-03-04", "minimum_on_hand_before_replenishment": "20",
+            "safety_threshold_reached_on": "2026-03-02", "projected_stockout_on": "2026-03-05",
+            "at_or_below_reorder_point": True,
+            "explanation": "Projected stock reaches or falls below the safety buffer on 2026-03-02, before replenishment can arrive.",
+        })
+        self.assertEqual(service.predict_stockout("PAPER")["stockout_on"], "2026-03-05")
+
+    def test_instructor_budget_gap_with_and_without_march_12_receipt(self):
+        receipt = {"due_on": "2026-03-12", "quantity": 200}
+        for receipts, end, unmet in (([receipt], "2026-03-11", "20"), ([], "2026-03-15", "100")):
+            with self.subTest(receipts=receipts):
+                service = self.paper_arrival_case(160, receipts, reserved=19700)
+                result = service.plan_orders()
+                self.assertEqual(result, service.plan_orders())
+                self.assertEqual(result["baseline_stockouts"]["PAPER"], "2026-03-09")
+                self.assertEqual(result["coverage_warning"], "Proposed coverage remains insufficient through the deadline.")
+                self.assertFalse(result["coverage_sufficient"])
+                self.assertEqual((result["total"], result["remaining_budget"]), ("264.00", "36.00"))
+                self.assertEqual(result["orders"][0]["supplier_id"], "west")
+                self.assertEqual(result["orders"][0]["due_on"], "2026-03-04")
+                self.assertEqual(result["orders"][0]["lines"], [{"sku": "PAPER", "quantity": 40, "unit_price": "5.60"}])
+                self.assertEqual(result["remaining_gaps_by_deadline"][0]["shortage_periods"],
+                                 [{"from": "2026-03-11", "through": end, "unmet_units": unmet}])
+
+    def test_multiple_dated_receipts_leave_separate_shortage_periods(self):
+        receipts = [{"due_on": "2026-03-03", "quantity": 20},
+                    {"due_on": "2026-03-05", "quantity": 40},
+                    {"due_on": "2026-03-16", "quantity": 500}]
+        service = self.paper_arrival_case(40, receipts, reserved=20000)
+        plan = service.plan_orders()
         self.assertEqual(service.predict_stockout("PAPER")["stockout_on"], "2026-03-04")
+        self.assertEqual(plan["orders"], [])
+        self.assertEqual(plan["remaining_gaps_by_deadline"][0]["shortage_periods"], [
+            {"from": "2026-03-04", "through": "2026-03-04", "unmet_units": "20"},
+            {"from": "2026-03-07", "through": "2026-03-15", "unmet_units": "180"},
+        ])
+
+    def test_no_pending_orders_preserves_seed_plan_and_authoritative_520_quote(self):
+        service = self.paper_arrival_case(160, [], units=1803)
+        order = service.plan_orders()["orders"][0]
+        self.assertEqual((order["supplier_id"], order["lines"][0]["quantity"], order["total"]), ("west", 190, "1079.00"))
+        quote = service.order_total_cost("west", [{"sku": "PAPER", "quantity": 520}])
+        self.assertEqual((quote["merchandise"], quote["order_fee"], quote["shipping_fee"], quote["total"]),
+                         ("2912.00", "15.00", "0.00", "2927.00"))
+        result = service.reorder_point("PAPER", "north")
+        self.assertEqual((result["master_lead_days"], result["lead_days"]), (2, 21))
 
     def test_disruption_switch_and_inevitable_gap(self):
         service = self.make(rows=[product("PAPER", on_hand=40)],
