@@ -46,6 +46,8 @@ The clock cell needs [migration 07](migrations/07_daily_sales.sql). It records f
 
 After [migration 08](migrations/08_supplier_events.sql), set `SUPPLIER_MESSAGE_SEED` in the reset cell for repeatable supplier notices. Resetting the same scenario with the same seed and advancing to the same date reproduces the notices. Both interfaces generate them through the shared clock transaction.
 
+After [migration 09](migrations/09_cancel_purchase_orders.sql), the agent has 14 tools. For a cancellation, enter the manager request in the follow-up cell and set `ALLOW_ORDER_CHANGES = True` for that turn. Use the database-confirmed status to verify the result and disable the flag before later analysis-only turns. The [integrated run](scenarios.md) records a seed-50 delay and cancellation.
+
 To resume after a runtime restart, keep reset disabled. Rerun setup and application cells. In live preflight, optionally enter your saved current-run thread ID to verify conversation recovery. Then enter that same ID in **Restore a thread**. A scenario reset creates a new run and requires a new thread ID. If a turn stops mid-write, inspect the saved orders and checkpoint history before retrying.
 
 ## Local development and verification

@@ -9,7 +9,7 @@ with demo_tables as (
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'inventory'
         or (n.nspname = 'public' and p.proname in ('inventory_snapshot','inventory_sales',
-            'inventory_create_draft','inventory_send','inventory_record_decision'))
+            'inventory_create_draft','inventory_send','inventory_cancel_order','inventory_record_decision'))
 ), sales_span as (
     select sku, count(*) as days, min(sale_date) as first_day, max(sale_date) as last_day,
         count(distinct units - one_off_units) as regular_variation

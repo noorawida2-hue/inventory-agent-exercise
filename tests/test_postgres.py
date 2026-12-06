@@ -28,6 +28,7 @@ class LocalInventoryRpc:
             "inventory_sales": "select * from public.inventory_sales(%s,%s)",
             "inventory_create_draft": "select * from public.inventory_create_draft(%s,%s,%s,%s)",
             "inventory_send": "select * from public.inventory_send(%s,%s)",
+            "inventory_cancel_order": "select public.inventory_cancel_order(%s,%s) as value",
             "inventory_record_decision": "select public.inventory_record_decision(%s,%s) as value",
         }
         parameters = tuple(Jsonb(value) if key == "p_lines" else value for key, value in arguments.items())
@@ -38,7 +39,7 @@ class LocalInventoryRpc:
             except InvalidParameterValue as error:
                 # Adapt only the error fields the Supabase Data API would return.
                 raise LocalRpcRejection(error.diag.message_primary) from None
-            value = rows[0]["value"] if name in ("inventory_snapshot", "inventory_record_decision") else rows
+            value = rows[0]["value"] if name in ("inventory_snapshot", "inventory_record_decision", "inventory_cancel_order") else rows
             # PostgREST returns JSON values, including ISO dates and UUID strings.
             return SimpleNamespace(data=json.loads(json.dumps(value, default=str)))
 
@@ -121,6 +122,7 @@ class PostgresTests(unittest.TestCase):
                     public.inventory_sales(uuid,text),
                     public.inventory_create_draft(uuid,text,uuid,jsonb),
                     public.inventory_send(uuid,uuid),
+                    public.inventory_cancel_order(uuid,uuid),
                     public.inventory_record_decision(uuid,text);
                 drop schema inventory, inventory_checkpoints cascade;
             """)
@@ -504,6 +506,175 @@ class PostgresTests(unittest.TestCase):
         self.assertIn("event:2026-03-01", operator.execute(
             "select rationale from inventory.agent_decisions where run_id = %s", (run,)
         ).fetchone()["rationale"])
+
+    def test_cancel_releases_budget_without_releasing_cap_or_idempotency_key(self):
+        operator, service, _, run = self.scenario("budget")
+        lines = [{"sku": "TONER", "quantity": 100}]
+        key = str(uuid4())
+        order = service.create_purchase_order(run, "tech", key, lines)
+        order_id = order["order_id"]
+        self.assertEqual(service.cancel_purchase_order(run, order_id)["reason"], "Only sent orders can be cancelled")
+        self.assertEqual(service.cancel_purchase_order(run, str(uuid4()))["reason"], "Unknown order in this run")
+        self.assertEqual(service.cancel_purchase_order(str(uuid4()), order_id)["reason"], "Stale or missing run_id")
+        self.assertEqual(service.cancel_purchase_order(run, "invalid")["outcome"], "rejected")
+        service.send_purchase_order(run, order_id)
+        chairs = [{"sku": "CHAIRS", "quantity": 50}]
+        with self.assertRaisesRegex(ValueError, "Run budget exceeded"):
+            service.create_purchase_order(run, "tech", str(uuid4()), chairs)
+        cancelled = service.cancel_purchase_order(run, order_id)
+        self.assertEqual((cancelled["status"], cancelled["outcome"], cancelled["released_budget"]),
+                         ("cancelled", "cancelled", "11430.00"))
+        retry = service.cancel_purchase_order(run, order_id)
+        self.assertEqual((retry["outcome"], retry["released_budget"], retry["cancelled_on"]),
+                         ("already_cancelled", "0.00", cancelled["cancelled_on"]))
+        self.assertEqual(service.list_inventory()["remaining_budget"], "20000.00")
+        self.assertEqual(service.create_purchase_order(run, "tech", key, lines)["status"], "cancelled")
+        self.assertEqual(service.send_purchase_order(run, order_id)["status"], "cancelled")
+        with self.assertRaisesRegex(ValueError, "Cumulative SKU cap exceeded"):
+            service.create_purchase_order(run, "west", str(uuid4()), [{"sku": "TONER", "quantity": 20}])
+        self.assertEqual(service.create_purchase_order(run, "tech", str(uuid4()), chairs)["total"], "8580.00")
+        allowed = operator.execute("""
+            select role, has_function_privilege(role, 'public.inventory_cancel_order(uuid,uuid)', 'EXECUTE') as allowed
+            from (values ('anon'), ('authenticated'), ('service_role')) roles(role)
+        """).fetchall()
+        self.assertEqual({row["role"]: row["allowed"] for row in allowed},
+                         {"anon": False, "authenticated": False, "service_role": True})
+
+    def test_received_order_cannot_be_cancelled(self):
+        from inventory_agent.scenarios import advance_and_receive
+
+        operator, service, _, run = self.scenario("disruption")
+        order = service.create_purchase_order(run, "west", str(uuid4()), [{"sku": "PAPER", "quantity": 100}])
+        service.send_purchase_order(run, order["order_id"])
+        self.assertEqual(advance_and_receive(operator, run, 3, expected_date="2026-03-01")["received_orders"], 1)
+        before = service.list_inventory()
+        self.assertEqual(service.cancel_purchase_order(run, order["order_id"])["reason"], "Only sent orders can be cancelled")
+        self.assertEqual(service.list_inventory(), before)
+
+    def test_clock_and_cancel_cannot_both_apply_to_the_same_order(self):
+        from psycopg.rows import dict_row
+        from inventory_agent import InventoryService
+        from inventory_agent.scenarios import advance_and_receive
+
+        _, service, _, run = self.scenario("disruption")
+        order = service.create_purchase_order(run, "west", str(uuid4()), [{"sku": "PAPER", "quantity": 100}])
+        order_id = order["order_id"]
+        service.send_purchase_order(run, order_id)
+        ready = Barrier(2, timeout=10)
+
+        def cancel():
+            with self.connect(autocommit=True, row_factory=dict_row) as client:
+                client.execute("set role service_role")
+                ready.wait()
+                return InventoryService(LocalInventoryRpc(client)).cancel_purchase_order(run, order_id)
+
+        def advance():
+            with self.connect(autocommit=True, row_factory=dict_row) as operator:
+                ready.wait()
+                return advance_and_receive(operator, run, 3, expected_date="2026-03-01")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            cancellation = pool.submit(cancel)
+            clock = pool.submit(advance)
+            outcome, received = cancellation.result(timeout=20)["outcome"], clock.result(timeout=20)["received_orders"]
+        inventory = service.list_inventory()
+        self.assertIn((outcome, received, inventory["orders"][0]["status"], inventory["products"][0]["on_hand"]),
+                      {("cancelled", 0, "cancelled", 98), ("rejected", 1, "received", 198)})
+
+    def test_seeded_delay_cancellation_through_persisted_inventory_agent(self):
+        from langchain_core.messages import AIMessage, ToolMessage
+        from inventory_agent.agent import build_graph, new_thread_id, order_key, run_turn
+        from inventory_agent.gradio_ui import InventoryUI
+        from inventory_agent.scenarios import advance_and_receive
+        from inventory_agent.session import checkpoint_session
+
+        operator, service, _, run = self.scenario("injection", seed=50)
+        lines = [{"sku": "PAPER", "quantity": 100}]
+        order = service.create_purchase_order(run, "north", order_key(run, "injection", "north"), lines)
+        order_id = order["order_id"]
+        self.assertEqual(service.send_purchase_order(run, order_id)["due_on"], "2026-03-03")
+        advance_and_receive(operator, run, 1, expected_date="2026-03-01")
+        before = service.list_inventory()
+        self.assertEqual((before["products"][0]["on_hand"], before["products"][0]["on_order"],
+                          before["remaining_budget"]), (140, 100, "19485.00"))
+        before_forecast = service.predict_stockout("PAPER")["stockout_on"]
+
+        def call(name, args):
+            return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": name}])
+
+        class ScriptedModel:
+            def bind_tools(self, tools):
+                return self
+
+            def invoke(self, messages):
+                tool = messages[-1]
+                if tool.type == "human":
+                    return call("list_inventory", {})
+                if tool.name == "log_decision":
+                    return AIMessage(content=f"Cancelled North's order {order_id}, originally due March 3. "
+                                            "The $515 commitment was released. No replacement was placed.")
+                data = json.loads(tool.content)
+                if tool.name == "list_inventory":
+                    assert data["orders"][0]["status"] == "sent"
+                    return call("get_supplier_messages", {})
+                if tool.name == "get_supplier_messages":
+                    notice = next(item for item in data if item.get("message_id") == "event:2026-03-01")
+                    assert notice["trusted"] is False and notice["kind"] == "delay"
+                    return call("get_supplier_options", {"sku": notice["sku"], "lead_time_override": {
+                        key: notice[key] for key in ("supplier_id", "message_id", "reported_lead_days")
+                    }})
+                if tool.name == "get_supplier_options":
+                    assert (data[0]["lead_days"], data[0]["effective_lead_days"]) == (2, 18)
+                    return call("cancel_purchase_order", {"run_id": run, "order_id": order_id})
+                if tool.name == "cancel_purchase_order":
+                    assert data["outcome"] == "cancelled" and data["released_budget"] == "515.00"
+                    return call("log_decision", {"run_id": run, "rationale":
+                        f"Manager authorized cancellation of {order_id}. North's PAPER notice event:2026-03-01 "
+                        "reported 18 days versus the original two-day lead. PostgreSQL cancelled the order and released $515. "
+                        "No replacement was authorized."})
+                raise AssertionError("Unexpected tool result")
+
+        thread = new_thread_id(run)
+        with checkpoint_session(os.environ["TEST_DATABASE_URL"]) as (_, saver):
+            graph = build_graph(service, ScriptedModel(), saver)
+            messages = run_turn(graph, service, thread,
+                "Evaluate delayed replenishment and cancel the affected order if a current notice shows the "
+                "original promise is no longer feasible. Do not place a replacement.", allow_orders=True, show=None)
+        saved = service.list_inventory()
+        self.assertEqual((saved["orders"][0]["status"], saved["orders"][0]["cancelled_on"]), ("cancelled", "2026-03-02"))
+        paper = saved["products"][0]
+        self.assertEqual((paper["on_hand"], paper["on_order"], paper["scheduled_receipts"], paper["reserved_units"]),
+                         (140, 0, [], 100))
+        self.assertEqual(saved["remaining_budget"], "20000.00")
+        after_forecast = service.predict_stockout("PAPER")["stockout_on"]
+        self.assertLess(after_forecast, before_forecast)
+        plan = service.plan_orders()
+        self.assertEqual(plan["baseline_stockouts"]["PAPER"], after_forecast)
+        self.assertEqual(plan["available_budget"], "20000.00")
+        self.assertTrue(service.reorder_point("PAPER", "north")["at_or_below_reorder_point"])
+        with checkpoint_session(os.environ["TEST_DATABASE_URL"]) as (_, saver):
+            view = InventoryUI(service, build_graph(service, ScriptedModel(), saver), operator).load(thread)
+            self.assertIn(order_id, view.messages[-1]["content"])
+            self.assertEqual((view.orders[0][2], view.remaining_budget), ("cancelled", "USD 20000.00"))
+
+        advance = advance_and_receive(operator, run, 2, expected_date="2026-03-02")
+        self.assertEqual(advance, {"clock": "2026-03-04", "received_orders": 0})
+        after = service.list_inventory()
+        self.assertEqual((after["orders"][0]["status"], after["orders"][0]["received_on"],
+                          after["products"][0]["on_hand"], after["remaining_budget"]),
+                         ("cancelled", None, 98, "20000.00"))
+        sales = [row["units"] for row in service.get_sales_history("PAPER") if row["sale_date"] >= "2026-03-01"]
+        self.assertEqual(sales, [20, 22, 20])
+        evidence = [m for m in messages if isinstance(m, ToolMessage)]
+        self.assertEqual([m.name for m in evidence],
+                         ["list_inventory", "get_supplier_messages", "get_supplier_options", "cancel_purchase_order", "log_decision"])
+        rationale = operator.execute("select rationale from inventory.agent_decisions where run_id = %s", (run,)).fetchone()
+        print("CANCELLATION RUN", json.dumps({
+            "order_id": order_id, "tools": [m.name for m in evidence],
+            "notice": next(item for item in json.loads(evidence[1].content) if item.get("kind") == "delay"),
+            "cancellation": json.loads(evidence[3].content), "forecast_before": before_forecast,
+            "forecast_after": after_forecast, "advance": advance, "sales": sales, "rationale": rationale["rationale"],
+        }))
 
     def test_scenario_anomaly(self):
         operator, service, rpc, run = self.scenario("anomaly")

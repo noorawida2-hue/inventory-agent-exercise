@@ -45,6 +45,9 @@ class FakeClient:
             "inventory_sales": self.sales.get(params.get("p_sku"), []),
             "inventory_create_draft": [{"total": "620", "status": "draft"}],
             "inventory_send": {"total": "620", "status": "sent"},
+            "inventory_cancel_order": {"order_id": params.get("p_order_id"), "run_id": params.get("p_run_id"),
+                                       "status": "cancelled", "outcome": "cancelled",
+                                       "released_budget": 620, "cancelled_on": "2026-03-02"},
             "inventory_record_decision": str(uuid4()),
         }[name]
         return SimpleNamespace(execute=lambda: SimpleNamespace(data=data))
@@ -238,8 +241,19 @@ class ServiceTests(unittest.TestCase):
 
         service = self.make()
         tools = {tool.name: tool for tool in build_tools(service)}
-        self.assertEqual(len(tools), 13)
-        self.assertTrue({"reset_scenario", "advance_clock", "receive_due"}.isdisjoint(tools))
+        self.assertEqual(len(tools), 14)
+        self.assertTrue({"reset_scenario", "advance_clock", "receive_due", "execute_sql"}.isdisjoint(tools))
+        cancel = tools["cancel_purchase_order"]
+        order_id = str(uuid4())
+        cancellation = {"run_id": self.client.run, "order_id": order_id}
+        self.assertEqual(cancel.invoke(cancellation)["released_budget"], "620.00")
+        self.assertEqual(self.client.calls[-1], ("inventory_cancel_order", {
+            "p_run_id": self.client.run, "p_order_id": order_id,
+        }))
+        self.assertEqual(cancel.invoke({**cancellation, "order_id": "invalid"})["outcome"], "rejected")
+        for field in ("sql", "credentials", "budget_override", "quantity_cap_override"):
+            with self.assertRaises(ValidationError):
+                cancel.invoke({**cancellation, field: "forbidden"})
         draft = tools["create_purchase_order"]
         args = {"run_id": self.client.run, "supplier_id": "north", "request_key": str(uuid4()),
                 "lines": [{"sku": "PAPER", "quantity": 20}]}

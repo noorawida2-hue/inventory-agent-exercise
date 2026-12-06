@@ -132,3 +132,9 @@ An independent, rolled-back call to `public.inventory_create_draft` priced the 5
 
 With the added fixture and pricing regression, all 47 pytest tests and 13 subtests passed. Notebook regeneration produced an identical file, and all 18 code cells passed syntax and cleared-output checks.
 
+## Exercise 2 Task 5 run log
+
+See [the integrated run](scenarios.md) for the observed seed-50 delay, order ID, cancellation result, and checkpoints. The cancellation tests also verify that a $11,430 toner commitment is released exactly once and that a chair order previously blocked by the budget can then be created. The cancelled toner quantity still counts toward the cumulative cap, and retrying its original draft or send returns the cancelled order. The clock and cancellation can race, but only one terminal outcome wins.
+
+All 54 pytest tests and 13 subtests passed, including Tasks 1–4 regressions. All nine isolated notebook tests passed. The regenerated notebook matched its generator, contained the 14-tool agent, and had no saved code-cell outputs or execution counts.
+

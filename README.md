@@ -17,7 +17,7 @@ Before starting, supply `OPENAI_API_KEY`, `OPENAI_MODEL`, `SUPABASE_URL`, `SUPAB
 
 Open `http://127.0.0.1:7860` in your browser. The server binds to loopback for a single manager exercising a shared simulation.
 
-- **Chat** accepts manager requests. Select **Allow simulated orders for this request** when you want to authorize simulated purchasing. The checkbox clears after submission.
+- **Chat** accepts manager requests. Select **Allow simulated order changes for this request** to authorize a request that involves creating, sending, or cancelling simulated orders. The checkbox clears after submission.
 - **Reset scenario and start new conversation** replaces the shared simulation fixtures and creates a new run and conversation. Set **Supplier message seed** before resetting. The active scenario is shown separately from the reset dropdown.
 - **Advance clock** accepts positive whole days. It processes daily sales and due orders in one database operation. If another action has already changed the displayed date, refresh the state before advancing again.
 - **Refresh the browser** to reload the conversation from PostgreSQL and read current state. Use the same browser profile and local address while the server is running. Gradio’s browser storage is scoped to that server instance. PostgreSQL checkpoints are retained after a server restart, and a scenario reset starts a new conversation for the new run.
@@ -64,6 +64,14 @@ The application server calls these security-invoker functions through the public
 | `inventory_record_decision(p_run_id, p_rationale)` | Store rationale for the current run. |
 
 Drafts reserve both budget and cumulative units. Sent and received orders retain those commitments. Only sent, unreceived quantities count as on order. The current run row serializes reservations, sends, receipts, and clock changes. An idempotent draft retry can reorder its lines and must preserve the supplier and quantities.
+
+### Cancel a simulated purchase order
+
+Apply [migration 09](migrations/09_cancel_purchase_orders.sql) after migration 08. For an authorized request, ask the agent to cancel a specific order by ID or to evaluate and cancel an order affected by a documented delay. The agent reads inventory and supplier notices first. In Colab, set `ALLOW_ORDER_CHANGES = True` in the follow-up cell for that turn. The [recorded integration run](scenarios.md) demonstrates both the delay and the cancellation.
+
+Only sent, unreceived orders in the current run are eligible. The order history retains its ID, lines, original due date and cancellation date as `cancelled`. Cancellation releases the budget and removes the scheduled receipt. The quantities still count toward the run's cumulative cap, and the original request key still identifies the cancelled order. A replacement requires manager authorization and follows the existing supplier, budget and cap rules.
+
+If a response is interrupted, inspect the order status before continuing. Retrying the same cancellation returns `already_cancelled` and releases no additional budget. A supplier message alone is insufficient to authorize a cancellation.
 
 The database operator uses `inventory.reset_demo(scenario)`, `inventory.advance_clock(run_id, days)`, and `inventory.receive_due(run_id)`. Reset replaces inventory fixtures and run data, changes the UUID, and leaves checkpoint history in place. Use the run UUID as the checkpoint thread identifier or as part of it. Receipt credits inventory once and requires the simulated clock to reach the due date.
 

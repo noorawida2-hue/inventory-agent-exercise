@@ -87,6 +87,7 @@ def build_tools(service):
         (service.plan_orders, PlanArgs, "Suggest urgency-first supplier baskets using dated arrivals, trusted caps and budget. Report any remaining shortage periods."),
         (service.create_purchase_order, DraftArgs, "Create an idempotent draft via the validated RPC. The database reserves budget and units."),
         (service.send_purchase_order, SendArgs, "Simulate sending a draft once. A retry returns the existing order state."),
+        (service.cancel_purchase_order, SendArgs, "Cancel an eligible sent simulated order by run and order ID. Read inventory and supplier notices first. Check the returned status and outcome."),
         (service.log_decision, DecisionArgs, "Record an explanation in the current simulation run."),
     )
     return [StructuredTool.from_function(func, name=func.__name__, args_schema=schema, description=description)

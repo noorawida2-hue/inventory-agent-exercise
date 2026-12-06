@@ -21,7 +21,8 @@ class InventoryService:
             code = getattr(error, "code", "")
             reason = str(getattr(error, "message", ""))
             safe = ("Cumulative SKU cap exceeded", "Run budget exceeded", "Idempotency key already used",
-                    "Stale or missing run_id", "Supplier minimum merchandise not met", "Invalid supplier, pack or MOQ")
+                    "Stale or missing run_id", "Supplier minimum merchandise not met", "Invalid supplier, pack or MOQ",
+                    "Unknown order in this run", "Only sent orders can be cancelled")
             rejection = next((label for label in safe if reason.startswith(label)), None)
             if code == "22023" and rejection:
                 raise ValueError(rejection) from None
@@ -219,6 +220,19 @@ class InventoryService:
         return self._order_result(self._rpc("inventory_send", {
             "p_run_id": str(UUID(run_id)), "p_order_id": str(UUID(order_id)),
         }))
+
+    def cancel_purchase_order(self, run_id, order_id):
+        try:
+            run_id, order_id = str(UUID(run_id)), str(UUID(order_id))
+        except (ValueError, TypeError, AttributeError):
+            return {"outcome": "rejected", "reason": "Use valid run and purchase-order UUIDs"}
+        try:
+            result = self._rpc("inventory_cancel_order", {"p_run_id": run_id, "p_order_id": order_id})
+        except ValueError as error:
+            return {"run_id": run_id, "order_id": order_id, "outcome": "rejected", "reason": str(error)}
+        if not isinstance(result, dict) or result.get("status") != "cancelled":
+            raise RuntimeError("Unexpected purchase order cancellation result")
+        return {**result, "released_budget": money(decimal(result["released_budget"]))}
 
     @staticmethod
     def _order_result(data):

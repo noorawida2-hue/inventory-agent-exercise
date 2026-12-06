@@ -117,7 +117,8 @@ class InlineTests(unittest.TestCase):
         _, shown = self.run_turn(graph, "Analysis only")
         self.assertEqual([m.type for m in shown], ["human", "ai", "tool", "ai", "tool", "ai"])
         self.assertEqual(json.loads(shown[4].content)["status"], "blocked")
-        self.assertEqual(len(model.bound_tools), 13)
+        self.assertEqual(len(model.bound_tools), 14)
+        self.assertIn("cancel_purchase_order", model.bound_tools)
         self.assertTrue({"reset_scenario", "receive_due", "execute_sql"}.isdisjoint(model.bound_tools))
         self.assertEqual(self.backend.write_calls, [])
 

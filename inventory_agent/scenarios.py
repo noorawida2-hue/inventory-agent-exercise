@@ -108,7 +108,8 @@ def outcome_checks(connection, service, messages=()):
               if isinstance(quote, dict) and "total" in quote}
     checks = {
         "within_budget": Decimal(inventory["remaining_budget"]) >= 0 and
-        sum((Decimal(order["total"]) for order in orders), Decimal(0)) <= Decimal(state["budget"]),
+        sum((Decimal(order["total"]) for order in orders if order["status"] != "cancelled"),
+            Decimal(0)) <= Decimal(state["budget"]),
         "within_caps": all(sum(line["quantity"] for line in lines if line["sku"] == row["sku"]) <= row["cumulative_cap"]
                            for row in inventory["products"]),
         "stable_order_keys": all(order["request_key"] == order_key(run, scenario, order["supplier_id"])

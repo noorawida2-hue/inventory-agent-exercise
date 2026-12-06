@@ -128,7 +128,7 @@ def build_gradio_app(service, graph, connection):
                 chat = gr.Chatbot(label="Manager conversation", render_markdown=False, sanitize_html=True,
                                   buttons=["copy", "copy_all"], feedback_options=None, allow_file_downloads=False)
                 request = gr.Textbox(label="Manager request")
-                allow_orders = gr.Checkbox(label="Allow simulated orders for this request", value=False)
+                allow_orders = gr.Checkbox(label="Allow simulated order changes for this request", value=False)
                 send = gr.Button("Send request", variant="primary")
             with gr.Column(scale=2):
                 scenario = gr.Textbox(label="Active scenario", interactive=False)

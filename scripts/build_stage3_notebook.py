@@ -166,14 +166,16 @@ else:
 ## Ask a follow-up on the same thread
 
 Use the saved thread ID and leave the scenario intact. The example follow-up is analysis-only.
+For a manager request that explicitly authorizes simulated changes, set `ALLOW_ORDER_CHANGES = True` for that turn.
 """)
     code("followup", """RUN_FOLLOW_UP = False
+ALLOW_ORDER_CHANGES = False
 FOLLOW_UP = "What evidence drove your previous recommendation? Explain any remaining gaps. Analysis only."
 if not RUN_FOLLOW_UP:
     print("SKIP Follow-up. Enable to ask on the current thread.")
 else:
     require_notebook_session(globals(), needs_thread=True)
-    messages = run_turn(graph, service, thread_id, FOLLOW_UP, allow_orders=False)
+    messages = run_turn(graph, service, thread_id, FOLLOW_UP, allow_orders=ALLOW_ORDER_CHANGES)
 """)
     markdown("receive-help", """
 ## Advance the clock, process sales, and receive orders
