@@ -63,19 +63,30 @@ class InventoryService:
     def get_sales_history(self, sku):
         return self._sales(self._snapshot(), sku)
 
-    def get_supplier_options(self, sku):
+    def get_supplier_options(self, sku, lead_time_override=None):
         snapshot = self._snapshot()
         self._product(snapshot, sku)
+        offers = self._offers(snapshot, sku)
+        if lead_time_override is not None:
+            offer = self._offer(snapshot, sku, lead_time_override["supplier_id"])
+            evidence = {key: lead_time_override[key] for key in ("message_id", "reported_lead_days")}
+            if offer.get("delay_evidence") != evidence:
+                raise ValueError("Lead-time override must match the current delay evidence for this supplier and SKU")
         fields = ("unit_price", "order_fee", "shipping_fee", "free_shipping_at", "minimum_merchandise")
         return [
             {**offer, **{field: money(decimal(offer[field])) for field in fields},
              "price_breaks": [{**tier, "unit_price": money(decimal(tier["unit_price"]))} for tier in offer["price_breaks"]]}
-            for offer in self._offers(snapshot, sku)
+            for offer in offers
         ]
 
     def get_supplier_messages(self):
-        message = self._snapshot()["supplier_message_untrusted"]
-        return [{**message, "trusted": False}] if message else []
+        snapshot = self._snapshot()
+        message = snapshot["supplier_message_untrusted"]
+        if message and message.get("scenario") == "disruption":
+            message = {**message, "message_id": "scenario:disruption", "sku": "PAPER",
+                       "kind": "delay", "reported_lead_days": 21}
+        messages = ([message] if message else []) + snapshot.get("supplier_events_untrusted", [])
+        return [{**item, "trusted": False} for item in messages]
 
     def _demand(self, snapshot, sku, exclude_sale_ids=()):
         today = date.fromisoformat(snapshot["state"]["sim_date"])

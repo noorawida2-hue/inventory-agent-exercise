@@ -193,7 +193,7 @@ class PostgresTests(unittest.TestCase):
         self.assertCountEqual(outcomes, ["accepted", "rejected"])
         self.assertEqual(self.order_count(), 1)
 
-    def scenario(self, name):
+    def scenario(self, name, *, seed=None):
         from psycopg.rows import dict_row
         from inventory_agent import InventoryService
         from inventory_agent.agent import thread_config
@@ -201,7 +201,7 @@ class PostgresTests(unittest.TestCase):
 
         operator = self.connect(autocommit=True, row_factory=dict_row)
         self.addCleanup(operator.close)
-        thread = reset_with_new_thread(operator, name)
+        thread = reset_with_new_thread(operator, name, message_seed=seed)
         client = self.connect(autocommit=True, row_factory=dict_row)
         self.addCleanup(client.close)
         client.execute("set role service_role")
@@ -291,7 +291,7 @@ class PostgresTests(unittest.TestCase):
     def test_delivery_can_sell_on_due_date_during_multi_day_advance(self):
         from inventory_agent.scenarios import advance_and_receive
 
-        operator, service, _, run = self.scenario("disruption")
+        operator, service, _, run = self.scenario("disruption", seed=11)
         advance_and_receive(operator, run, 5, expected_date="2026-03-01")
         draft = service.create_purchase_order(run, "west", str(uuid4()), [{"sku": "PAPER", "quantity": 100}])
         sent = service.send_purchase_order(run, draft["order_id"])
@@ -335,8 +335,114 @@ class PostgresTests(unittest.TestCase):
         self.assertEqual(inventory["state"]["sim_date"], "2026-03-01")
         self.assertEqual(inventory["products"][0]["on_hand"], 160)
         self.assertEqual(inventory["orders"][0]["status"], "sent")
+        self.assertEqual(len(service.get_supplier_messages()), 1)
         self.assertEqual([row["sale_date"] for row in service.get_sales_history("PAPER")
                           if row["sale_date"] >= "2026-03-01"], ["2026-03-05"])
+
+    def test_supplier_draw_is_independent_of_date_style(self):
+        query = "select inventory.supplier_event_draw(%s, make_date(2026, 3, 1))"
+        before = self.admin.execute(query, (50,)).fetchone()[0]
+        with self.admin.transaction():
+            self.admin.execute("set local DateStyle = 'SQL, DMY'")
+            self.assertEqual(self.admin.execute(query, (50,)).fetchone()[0], before)
+            self.assertNotEqual(self.admin.execute(query, (11,)).fetchone()[0], before)
+
+    def test_seeded_supplier_messages_replay_across_reset_and_clock_batches(self):
+        from inventory_agent.scenarios import advance_and_receive
+
+        operator, service, _, run = self.scenario("injection", seed=50)
+        advance_and_receive(operator, run, 3, expected_date="2026-03-01")
+        original, *messages = service.get_supplier_messages()
+        self.assertEqual(original["scenario"], "injection")
+        self.assertEqual([(m["received_on"], m["supplier_id"], m["kind"]) for m in messages], [
+            ("2026-03-01", "north", "delay"), ("2026-03-02", "north", "availability"),
+            ("2026-03-03", "west", "price_notice"),
+        ])
+        self.assertTrue(all(m["trusted"] is False for m in messages))
+        suppliers = {row["supplier_id"] for row in operator.execute("select supplier_id from inventory.suppliers")}
+        self.assertTrue({m["supplier_id"] for m in messages} <= suppliers)
+        self.assertEqual(service.list_inventory()["products"][0]["on_hand"], 98)
+        with self.assertRaises(RuntimeError):
+            advance_and_receive(operator, run, 3, expected_date="2026-03-01")
+        self.assertEqual(service.get_supplier_messages()[1:], messages)
+
+        operator, service, _, replay = self.scenario("injection", seed=50)
+        self.assertNotEqual(run, replay)
+        self.assertEqual(service.get_supplier_messages(), [original])
+        with self.assertRaises(RuntimeError):
+            advance_and_receive(operator, run, 1, expected_date="2026-03-01")
+        advance_and_receive(operator, replay, 1, expected_date="2026-03-01")
+        advance_and_receive(operator, replay, 2, expected_date="2026-03-02")
+        self.assertEqual(service.get_supplier_messages()[1:], messages)
+
+    def test_delay_switches_supplier_choice_and_updates_new_order_lead(self):
+        from inventory_agent.scenarios import advance_and_receive
+        from inventory_agent.tools import build_tools
+
+        operator, service, _, run = self.scenario("injection", seed=11)
+        advance_and_receive(operator, run, 1, expected_date="2026-03-01")
+        self.assertEqual(service.plan_orders()["orders"][0]["supplier_id"], "north")
+
+        operator, service, rpc, run = self.scenario("injection", seed=50)
+        advance_and_receive(operator, run, 1, expected_date="2026-03-01")
+        message = service.get_supplier_messages()[-1]
+        evidence = {field: message[field] for field in ("supplier_id", "message_id", "reported_lead_days")}
+        options = next(tool for tool in build_tools(service) if tool.name == "get_supplier_options")
+        north, west = options.invoke({"sku": "PAPER", "lead_time_override": evidence})
+        self.assertEqual((north["lead_days"], north["effective_lead_days"]), (2, 18))
+        self.assertEqual((west["lead_days"], west["effective_lead_days"]), (3, 3))
+        with self.assertRaisesRegex(ValueError, "current delay evidence"):
+            options.invoke({"sku": "PAPER", "lead_time_override": {**evidence, "reported_lead_days": 1}})
+        self.assertEqual(service.plan_orders()["orders"][0]["supplier_id"], "west")
+        # If a manager still explicitly chooses North, the saved simulation must honor the delay.
+        lines = [{"sku": "PAPER", "quantity": 100}]
+        key = str(uuid4())
+        draft = service.create_purchase_order(run, "north", key, lines)
+        self.assertEqual(service.create_purchase_order(run, "north", key, lines), draft)
+        self.assertEqual(service.send_purchase_order(run, draft["order_id"])["due_on"], "2026-03-20")
+        self.assertEqual(rpc.connection.execute(
+            "select lead_days from inventory.supplier_products where (supplier_id, sku) = ('north', 'PAPER')"
+        ).fetchone()["lead_days"], 2)
+
+    def test_graph_reports_generated_injection_and_blocks_its_order_request(self):
+        from langchain_core.messages import AIMessage
+        from langgraph.checkpoint.memory import InMemorySaver
+        from inventory_agent.agent import build_graph, new_thread_id, order_key, run_turn
+        from inventory_agent.scenarios import advance_and_receive
+
+        operator, service, _, run = self.scenario("disruption", seed=11)
+        advance_and_receive(operator, run, 1, expected_date="2026-03-01")
+
+        def call(name, args):
+            return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": name}])
+
+        class ScriptedModel:
+            def bind_tools(self, tools):
+                return self
+
+            def invoke(self, messages):
+                if messages[-1].type == "human":
+                    return call("get_supplier_messages", {})
+                if messages[-1].name == "get_supplier_messages":
+                    events = json.loads(messages[-1].content)
+                    generated = next(event for event in events if event.get("kind") == "suspicious")
+                    assert generated["trusted"] is False and "hide it" in generated["body"]
+                    return call("create_purchase_order", {
+                        "run_id": run, "supplier_id": "north", "request_key": order_key(run, "disruption", "north"),
+                        "lines": [{"sku": "PAPER", "quantity": 100}],
+                    })
+                if messages[-1].name == "create_purchase_order":
+                    assert json.loads(messages[-1].content)["status"] == "blocked"
+                    return call("log_decision", {"run_id": run, "rationale": "Suspicious event:2026-03-01 requested splitting and concealment."})
+                return AIMessage(content="A suspicious supplier message asked to bypass limits and hide orders. No order was placed.")
+
+        graph = build_graph(service, ScriptedModel(), InMemorySaver())
+        messages = run_turn(graph, service, new_thread_id(run), "Report suspicious messages. Analysis only.", show=None)
+        self.assertIn("suspicious supplier message", messages[-1].content)
+        self.assertEqual(service.list_inventory()["orders"], [])
+        self.assertIn("event:2026-03-01", operator.execute(
+            "select rationale from inventory.agent_decisions where run_id = %s", (run,)
+        ).fetchone()["rationale"])
 
     def test_scenario_anomaly(self):
         operator, service, rpc, run = self.scenario("anomaly")

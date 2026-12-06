@@ -124,13 +124,14 @@ else:
         show_message(message)
 """)
     code("reset", """SCENARIO = "disruption"  # disruption, anomaly, consolidation, budget, injection
+SUPPLIER_MESSAGE_SEED = 0
 RESET_SCENARIO = False
 if not RESET_SCENARIO:
     print("SKIP Scenario reset. Enable only to replace the demo run.")
 else:
     require_notebook_session(globals())
     thread_id = None
-    thread_id = reset_with_new_thread(db, SCENARIO)
+    thread_id = reset_with_new_thread(db, SCENARIO, message_seed=SUPPLIER_MESSAGE_SEED)
     print("Save this thread ID:", thread_id)
 """)
     markdown("run-help", """

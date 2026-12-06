@@ -36,7 +36,7 @@ class Simulation:
 
     def execute(self, sql, params):
         self.operator_calls.append((sql, params))
-        if sql == "select inventory.reset_demo(%s) as run_id":
+        if sql == "select inventory.reset_demo(%s, %s) as run_id":
             result = {"run_id": self.reset(params[0])}
         else:
             assert sql == "select clock, received_orders from inventory.advance_clock_with_sales(%s, %s, %s)"
@@ -101,7 +101,7 @@ def test_reset_rotates_run_and_thread_and_refreshes_view(setup_ui):
     initial = ui.load(None)
     model.responses = [AIMessage(content="Ready.")]
     assert ui.send(initial.thread_id, "Hello", False).messages
-    updated = ui.reset(initial.thread_id, "budget")
+    updated = ui.reset(initial.thread_id, "budget", 42)
     assert updated.thread_id != initial.thread_id
     assert db.state["run_id"] in updated.thread_id
     assert updated.scenario == "budget"
@@ -109,7 +109,7 @@ def test_reset_rotates_run_and_thread_and_refreshes_view(setup_ui):
     assert updated.sim_date == "2026-03-01"
     assert updated.remaining_budget == "USD 20000.00"
     assert ui.load(initial.thread_id).messages == []
-    assert db.operator_calls == [("select inventory.reset_demo(%s) as run_id", ("budget",))]
+    assert db.operator_calls == [("select inventory.reset_demo(%s, %s) as run_id", ("budget", 42))]
 
 
 def test_clock_verifies_run_and_refreshes_date_and_order_status(setup_ui):

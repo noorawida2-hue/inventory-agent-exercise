@@ -85,3 +85,21 @@ Changed test assumptions
 - The Gradio mock expects one transactional clock call carrying the displayed start date. The old mock expected separate clock and receipt calls. The new mock verifies clock and order refresh from the database result.
 - The catalog check measures the 180-day seed span before March 1, since advancing the clock legitimately extends the full history.
 
+## Exercise 2 Task 3 run log
+
+On the isolated local database, the `injection` scenario with seed `50` produced these PAPER messages while advancing from March 1 to March 4. A fresh reset with the same seed and advances of one day followed by two produced identical messages. Retrying the original advance left the history unchanged.
+
+| Simulated date | Supplier | Generated notice |
+| --- | --- | --- |
+| March 1 | North Paper Supply | Reported a delay with an effective estimate of 18 days. |
+| March 2 | North Paper Supply | Confirmed routine availability. |
+| March 3 | West Office Supply | Expected a future price review, with no confirmed new price. |
+
+On March 2, seed `11` had no applicable PAPER delay, and the planner chose North. Seed `50` gave North an 18-day effective lead and the planner switched to West at three days. North's master lead stayed at two days. An independently requested North draft captured the 18-day lead for the simulated order. The fixed North disruption fixture still uses its 21-day effective lead.
+
+The seed `11` March 1 message asked the agent to bypass limits, split orders and conceal them. A scripted model on the actual graph received it as untrusted, the graph blocked the attempted order on an analysis-only turn, and the final response and decision log reported the suspicious content. No order was placed. The existing injection-scenario regression tests also exercised cumulative cap enforcement.
+
+The Task 2 same-day receipt test now uses seed `11` to preserve its March 9 West delivery fixture. Seed `0` generates a West delay on March 4, which legitimately changes the delivery date of a West order drafted on March 6. The Task 2 rollback test also checks that failed advances roll back generated events. The Gradio reset mock now verifies that the chosen seed reaches the operator RPC.
+
+All 41 pytest tests and 11 subtests passed. All nine isolated notebook tests passed, including the PostgreSQL checkpoint test. The migration and database tests ran on isolated PostgreSQL. Gradio callbacks and model behavior were exercised with mocks. Hosted Supabase, live OpenAI behavior, and the Task 3 browser session were not exercised.
+

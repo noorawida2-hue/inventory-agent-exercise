@@ -44,6 +44,8 @@ For a new run, set the scenario name and enable **Reset a scenario**, then save 
 
 The clock cell needs [migration 07](migrations/07_daily_sales.sql). It records fulfilled sales and unmet demand for each elapsed day, with deliveries available before that day's sales. The new simulated date has yet to sell. The Gradio clock uses the same database operation.
 
+After [migration 08](migrations/08_supplier_events.sql), set `SUPPLIER_MESSAGE_SEED` in the reset cell for repeatable supplier notices. Resetting the same scenario with the same seed and advancing to the same date reproduces the notices. Both interfaces generate them through the shared clock transaction.
+
 To resume after a runtime restart, keep reset disabled. Rerun setup and application cells. In live preflight, optionally enter your saved current-run thread ID to verify conversation recovery. Then enter that same ID in **Restore a thread**. A scenario reset creates a new run and requires a new thread ID. If a turn stops mid-write, inspect the saved orders and checkpoint history before retrying.
 
 ## Local development and verification

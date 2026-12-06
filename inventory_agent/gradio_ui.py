@@ -81,11 +81,14 @@ class InventoryUI:
             )
         return self._read_view(thread_id)
 
-    def reset(self, thread_id, scenario):
+    def reset(self, thread_id, scenario, message_seed):
         if not isinstance(scenario, str) or scenario not in SCENARIOS:
             return self._read_view(thread_id, "Choose a scenario to reset.")
+        if (type(message_seed) not in (int, float) or not -(2**31) <= message_seed < 2**31
+                or message_seed != int(message_seed)):
+            return self._read_view(thread_id, "Enter a whole-number supplier message seed from −2147483648 to 2147483647.")
         try:
-            thread_id = reset_with_new_thread(self.connection, scenario)
+            thread_id = reset_with_new_thread(self.connection, scenario, message_seed=int(message_seed))
         except Exception:
             return self._read_view(thread_id, "Reset could not be confirmed. Check the active scenario before retrying.")
         return self._read_view(thread_id, "Scenario reset. A new conversation is ready.")
@@ -133,6 +136,7 @@ def build_gradio_app(service, graph, connection):
                     sim_date = gr.Textbox(label="Simulated date", interactive=False)
                     budget = gr.Textbox(label="Remaining shared budget", interactive=False)
                 choice = gr.Dropdown(list(SCENARIOS), value="budget", label="Scenario to reset")
+                seed = gr.Number(value=0, label="Supplier message seed")
                 reset = gr.Button("Reset scenario and start new conversation")
                 with gr.Row():
                     days = gr.Number(value=1, label="Days to advance")
@@ -146,8 +150,8 @@ def build_gradio_app(service, graph, connection):
         app.load(lambda thread: values(controller.load(thread)), browser_thread, outputs, **event)
         gr.on([send.click, request.submit], submit, [browser_thread, request, allow_orders],
               [*outputs, request, allow_orders], **event)
-        reset.click(lambda thread, selected: values(controller.reset(thread, selected)),
-                    [browser_thread, choice], outputs, **event)
+        reset.click(lambda thread, selected, seed_value: values(controller.reset(thread, selected, seed_value)),
+                    [browser_thread, choice, seed], outputs, **event)
         advance.click(lambda thread, count, today: values(controller.advance(thread, count, today)),
                       [browser_thread, days, sim_date], outputs, **event)
     return app.queue(max_size=16)

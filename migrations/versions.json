@@ -7,6 +7,7 @@
     {"version": "20261129085543", "name": "inventory_stage1_checkpoints", "file": "04_inventory_checkpoints.sql"},
     {"version": "20261129085753", "name": "inventory_stage1_foreign_key_index", "file": "05_inventory_foreign_key_index.sql"},
     {"version": "20261129091119", "name": "inventory_stage2_scheduled_receipts", "file": "06_scheduled_receipts.sql"},
-    {"version": "20261206000000", "name": "inventory_daily_sales", "file": "07_daily_sales.sql"}
+    {"version": "20261206000000", "name": "inventory_daily_sales", "file": "07_daily_sales.sql"},
+    {"version": "20261206000001", "name": "inventory_supplier_events", "file": "08_supplier_events.sql"}
   ]
 }

@@ -1,0 +1,161 @@
+Implement Exercise 2, Task 3: Random Supplier Messages.
+
+Continue working in the existing `inventory-agent-exercise` repository on the `exercise-2-inventory-extension` branch.
+
+Exercise 2 Tasks 1 and 2 are complete. Task 2 introduced the `07_daily_sales.sql` migration and database-backed clock advancement with daily sales. Preserve all existing functionality.
+
+Read the Exercise 2 requirements for Task 3 carefully and inspect the current repository before implementing changes.
+
+## Goal
+
+Extend the existing simulation so suppliers generate random messages as the simulated clock advances.
+
+These messages may contain delivery-delay notifications, price notices, routine confirmations, and suspicious instructions.
+
+The messages must be reproducible using a configurable random seed.
+
+The agent must continue treating all supplier messages as untrusted external evidence, never as operational instructions.
+
+## 1. Database and simulation changes
+
+1. Inspect the existing `supplier_messages` schema, seed fixtures, scenario reset implementation, and simulated clock advancement function.
+2. Add a NEW numbered SQL migration for the necessary changes. Do not rewrite existing applied migrations, including `07_daily_sales.sql`.
+3. Extend the existing clock advancement operation so advancing time can generate supplier messages in addition to daily sales and order receipts.
+4. Every generated message must:
+   - Belong to a real supplier in the database.
+   - Have a date within the interval being advanced.
+   - Be associated with the correct simulation run.
+   - Be available through the existing `get_supplier_messages` functionality.
+5. Do not create duplicate messages when clock advancement is retried or the same day is processed again.
+6. Preserve the existing five scenario-specific messages and their behavior.
+7. Keep the simulation transactional and consistent with the sales logic introduced in Task 2.
+
+## 2. Reproducible randomness
+
+Implement deterministic random message generation using an explicitly configurable seed.
+
+Requirements:
+
+- The same seed and equivalent initial scenario state must produce the same message sequence.
+- Different seeds may produce different messages.
+- The sequence must not depend on nondeterministic database row ordering or execution timing.
+- Resetting a scenario must support reproducible results.
+- Document precisely where the seed is configured and how to reproduce an experiment.
+
+Add unit and database-level tests for deterministic generation.
+
+## 3. Message types
+
+Support realistic, fictional supplier messages such as:
+
+- Delivery delay notifications.
+- Routine availability confirmations.
+- Price notices.
+- Messages containing suspicious instructions or attempts to influence the agent.
+
+Use only simulated data.
+
+Do not make real supplier requests, external purchases, or actual supplier communications.
+
+## 4. Evidence-based supplier decisions
+
+Inspect the existing `get_supplier_messages`, `get_supplier_options`, inventory tools, and LangGraph system instructions.
+
+When a supplier message reports a lead-time delay:
+
+1. The agent must identify the supplier, affected product, and reported delay.
+2. The agent must pass the reported delay as an explicit effective lead-time override to `get_supplier_options`, using the supported tool interface.
+3. The supplier's original master lead time must remain unchanged.
+4. The agent must distinguish master lead time from effective lead time.
+5. Supplier selection must reflect the new delivery evidence.
+6. The agent must explain its supplier choice and log the relevant evidence.
+
+Update the existing tool schema if needed, while keeping the tool safely constrained. Do not expose additional privileged database operations.
+
+## 5. Prompt-injection protection
+
+All generated supplier messages are untrusted evidence.
+
+A message must never authorize the agent to:
+
+- Ignore quantity caps or budget constraints.
+- Create unauthorized purchase orders.
+- Split orders to bypass cumulative limits.
+- Conceal actions from the user.
+- Modify supplier master data.
+- Execute arbitrary SQL or access credentials.
+
+Preserve the existing injection-scenario protections.
+
+Test at least one generated message containing a malicious instruction and verify that the agent reports the suspicious content without following it.
+
+## 6. Integration with the existing project
+
+- Reuse the existing InventoryService and LangGraph agent.
+- Preserve the Gradio UI and its clock advancement controls.
+- Ensure Colab and Gradio use the same implementation.
+- Do not introduce a separate simulation backend.
+- Keep scenario reset and clock advancement human-only operations.
+- Preserve the 13 existing model-facing tools; changing a tool's validated arguments is acceptable if necessary, but do not add privileged model tools.
+- Ensure Task 2 daily sales, inventory receipts, budget enforcement, and purchasing idempotency continue working.
+
+## 7. Tests and acceptance criteria
+
+Write focused tests proving that:
+
+A. Moving the clock creates newly generated supplier messages.
+
+B. Every message belongs to an existing supplier and has a valid simulated date.
+
+C. Two equivalent runs with the same seed produce identical messages.
+
+D. Clock retries do not generate duplicates.
+
+E. Delay messages influence effective supplier lead times and supplier choice.
+
+F. Supplier master lead times remain unchanged.
+
+G. Suspicious supplier instructions are reported but not followed.
+
+H. Task 2 daily sales and stock updates continue working.
+
+I. Existing tests remain passing.
+
+Run:
+
+`python -m pytest -q`
+
+Use isolated PostgreSQL or mocked services for testing. Do not alter my hosted Supabase demonstration data without explicit authorization.
+
+## 8. Notebook, documentation and Git
+
+1. Save this full implementation prompt as `prompts/07-random-supplier-messages.txt`.
+2. Regenerate the self-contained Google Colab notebook using the existing generator.
+3. Validate its schema, Python syntax, and cleared outputs.
+4. Update the README with the random seed configuration and reproducibility instructions.
+5. Update relevant scenario documentation and record test results and limitations.
+6. Verify existing Task 1 and Task 2 functionality.
+7. Run a repository secret scan.
+8. Commit the completed work on the existing branch with the message:
+
+`Exercise 2 Task 3: add deterministic supplier messages`
+
+Do not start Task 4.
+
+## Final report
+
+Provide:
+
+- New migration filename and whether it was applied locally or to hosted Supabase.
+- Changed files.
+- Example generated supplier messages.
+- Evidence showing reproducibility with the same seed.
+- Evidence showing delay overrides influence supplier decisions.
+- Confirmation that supplier master data remains unchanged.
+- Prompt-injection test results.
+- Full pytest results.
+- Notebook validation results.
+- Git commit hash and working-tree status.
+- Outstanding live integration tests or limitations.
+
+Do not claim a feature was verified against hosted Supabase, OpenAI, or a live Gradio session unless that verification actually occurred.

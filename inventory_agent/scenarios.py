@@ -42,11 +42,18 @@ SCENARIOS = {
 }
 
 
-def reset_with_new_thread(connection, scenario):
+def reset_with_new_thread(connection, scenario, *, message_seed=None):
     if scenario not in SCENARIOS:
         raise ValueError("Unknown scenario")
+    if message_seed is not None and (type(message_seed) is not int or not -(2**31) <= message_seed < 2**31):
+        raise ValueError("Supplier message seed must be a signed 32-bit integer")
     try:
-        row = connection.execute("select inventory.reset_demo(%s) as run_id", (scenario,)).fetchone()
+        if message_seed is None:
+            row = connection.execute("select inventory.reset_demo(%s) as run_id", (scenario,)).fetchone()
+        else:
+            row = connection.execute(
+                "select inventory.reset_demo(%s, %s) as run_id", (scenario, message_seed),
+            ).fetchone()
     except Exception:
         raise RuntimeError("Reset outcome is uncertain. Read the current inventory before resetting again.") from None
     return new_thread_id(row["run_id"])

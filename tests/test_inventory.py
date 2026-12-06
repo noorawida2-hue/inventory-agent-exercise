@@ -51,6 +51,16 @@ class FakeClient:
 
 
 class ServiceTests(unittest.TestCase):
+    def test_supplier_delay_requires_matching_structured_evidence(self):
+        terms = offer("PAPER", "north", "5.00", lead=2, effective=18)
+        terms["delay_evidence"] = {"message_id": "event:2026-03-01", "reported_lead_days": 18}
+        service = self.make(offers=[terms])
+        evidence = {**terms["delay_evidence"], "supplier_id": "north"}
+        result = service.get_supplier_options("PAPER", evidence)[0]
+        self.assertEqual((result["lead_days"], result["effective_lead_days"]), (2, 18))
+        with self.assertRaisesRegex(ValueError, "current delay evidence"):
+            service.get_supplier_options("PAPER", {**evidence, "message_id": "event:2026-03-02"})
+
     def make(self, rows=None, offers=None, sales=None, reserved=0):
         self.client = FakeClient(rows or [product("PAPER")], offers or [offer("PAPER", "north", "5.00")],
                                  sales or {}, reserved)

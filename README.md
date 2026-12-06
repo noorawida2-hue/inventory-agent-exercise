@@ -18,7 +18,7 @@ Before starting, supply `OPENAI_API_KEY`, `OPENAI_MODEL`, `SUPABASE_URL`, `SUPAB
 Open `http://127.0.0.1:7860` in your browser. The server binds to loopback for a single manager exercising a shared simulation.
 
 - **Chat** accepts manager requests. Select **Allow simulated orders for this request** when you want to authorize simulated purchasing. The checkbox clears after submission.
-- **Reset scenario and start new conversation** replaces the shared simulation fixtures and creates a new run and conversation. The active scenario is shown separately from the reset dropdown.
+- **Reset scenario and start new conversation** replaces the shared simulation fixtures and creates a new run and conversation. Set **Supplier message seed** before resetting. The active scenario is shown separately from the reset dropdown.
 - **Advance clock** accepts positive whole days. It processes daily sales and due orders in one database operation. If another action has already changed the displayed date, refresh the state before advancing again.
 - **Refresh the browser** to reload the conversation from PostgreSQL and read current state. Use the same browser profile and local address while the server is running. Gradio’s browser storage is scoped to that server instance. PostgreSQL checkpoints are retained after a server restart, and a scenario reset starts a new conversation for the new run.
 
@@ -76,6 +76,14 @@ The clock shows today, which has yet to sell. Advancing from A to B records sale
 Each elapsed day gets one history row per active SKU. `units` is fulfilled sales and `unmet_units` records the remainder, including on days with zero stock. The existing demand estimator sums fulfilled sales over the 90 calendar days before today. See the [scenario run log](STAGE4.md#exercise-2-task-2-run-log) for the PAPER examples and how the assignment's PAPER pattern differs from the seeded history.
 
 Both interfaces call the same operator function with the expected starting date. A repeat with an already processed starting date is rejected. The run lock and daily history key prevent overlapping writes, and a failed advance rolls back its sales, receipts, and clock changes together.
+
+## Supplier messages
+
+Apply [migration 08](migrations/08_supplier_events.sql) after migration 07 before using the seeded reset controls. The operator database identity needs permission to execute the seeded reset function. Set **Supplier message seed** in Gradio or `SUPPLIER_MESSAGE_SEED` in the Colab reset cell. The seed defaults to `0` and accepts integers from −2147483648 to 2147483647.
+
+To reproduce an experiment, reset the same scenario with the same seed, then advance to the same simulated date. For example, reset `injection` with seed `50` and advance from March 1 to March 4. The generated messages match whether you advance three days at once or one day followed by two. A stable draw for each elapsed date and a fixed supplier/SKU ordering make the sequence independent of run IDs and timing.
+
+The existing `get_supplier_messages` tool returns both the scenario note and the generated notices as untrusted evidence. An applicable structured delay may change the effective lead for a supplier and SKU. The validated `lead_time_override` argument to `get_supplier_options` must match the message ID and reported lead in the current run. Price notices are informational. Supplier master terms and previously saved orders remain unchanged.
 
 ## Checkpoints
 

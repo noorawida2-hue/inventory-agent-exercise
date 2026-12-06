@@ -88,8 +88,10 @@ def plan(snapshot, demands):
         explanations.append({"sku": sku, "supplier_id": supplier, "quantity": quantity,
                              "master_lead_days": offer["lead_days"],
                              "effective_lead_days": offer["effective_lead_days"],
-                             "lead_evidence": "Trusted scenario override in the inventory snapshot"
-                             if offer["lead_days"] != offer["effective_lead_days"] else "Supplier master lead time",
+                             "lead_evidence": offer.get("delay_evidence") or (
+                                 "Scenario override in the inventory snapshot"
+                                 if offer["lead_days"] != offer["effective_lead_days"] else "Supplier master lead time"
+                             ),
                              "supplier_options": considered})
 
     planned_receipts = {}
