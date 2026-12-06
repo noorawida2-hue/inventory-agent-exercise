@@ -13,7 +13,7 @@ with demo_tables as (
 ), sales_span as (
     select sku, count(*) as days, min(sale_date) as first_day, max(sale_date) as last_day,
         count(distinct units - one_off_units) as regular_variation
-    from inventory.sales_history group by sku
+    from inventory.sales_history where sale_date < date '2026-03-01' group by sku
 ), offer_counts as (
     select sku, count(*) as suppliers from inventory.supplier_products group by sku
 )
@@ -22,6 +22,7 @@ select
     (select count(*) from inventory.products) as sku_count,
     (select count(*) from offer_counts where suppliers = 2) as dual_source_skus,
     (select count(*) from inventory.sales_history) as history_rows,
+    (select coalesce(sum(unmet_units), 0) from inventory.sales_history) as unmet_units,
     (select bool_and(days = 180 and last_day = date '2026-02-28'
         and last_day - first_day = 179 and regular_variation > 1) from sales_span) as history_complete,
     (select count(*) from inventory.sales_history
@@ -40,7 +41,7 @@ select
     (select count(*) from demo_functions where nspname = 'public' and not prosecdef
         and has_function_privilege('service_role',oid,'EXECUTE')) as invoker_service_rpcs,
     (select count(*) from demo_functions where nspname = 'inventory'
-        and proname in ('advance_clock','receive_due','reset_demo')
+        and proname in ('advance_clock','advance_clock_with_sales','receive_due','reset_demo')
         and has_function_privilege('service_role',oid,'EXECUTE')) as service_role_admin_grants,
     (select count(*) from pg_index i join demo_tables t on t.oid = i.indrelid
         where i.indisvalid and i.indisready) as valid_indexes,

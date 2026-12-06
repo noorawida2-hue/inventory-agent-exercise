@@ -19,7 +19,7 @@ Open `http://127.0.0.1:7860` in your browser. The server binds to loopback for a
 
 - **Chat** accepts manager requests. Select **Allow simulated orders for this request** when you want to authorize simulated purchasing. The checkbox clears after submission.
 - **Reset scenario and start new conversation** replaces the shared simulation fixtures and creates a new run and conversation. The active scenario is shown separately from the reset dropdown.
-- **Advance clock** accepts positive whole days. It advances the simulated date and processes due orders through the existing operator functions.
+- **Advance clock** accepts positive whole days. It processes daily sales and due orders in one database operation. If another action has already changed the displayed date, refresh the state before advancing again.
 - **Refresh the browser** to reload the conversation from PostgreSQL and read current state. Use the same browser profile and local address while the server is running. Gradio’s browser storage is scoped to that server instance. PostgreSQL checkpoints are retained after a server restart, and a scenario reset starts a new conversation for the new run.
 
 The self-contained notebook also includes a loopback launcher for a notebook running on your own computer. Its preflight uses the notebook’s Colab Secrets. Hosted Colab users can use the existing notebook controls.
@@ -66,6 +66,16 @@ The application server calls these security-invoker functions through the public
 Drafts reserve both budget and cumulative units. Sent and received orders retain those commitments. Only sent, unreceived quantities count as on order. The current run row serializes reservations, sends, receipts, and clock changes. An idempotent draft retry can reorder its lines and must preserve the supplier and quantities.
 
 The database operator uses `inventory.reset_demo(scenario)`, `inventory.advance_clock(run_id, days)`, and `inventory.receive_due(run_id)`. Reset replaces inventory fixtures and run data, changes the UUID, and leaves checkpoint history in place. Use the run UUID as the checkpoint thread identifier or as part of it. Receipt credits inventory once and requires the simulated clock to reach the due date.
+
+## Daily sales
+
+Apply [migration 07](migrations/07_daily_sales.sql) after migration 06 before using the updated clock controls. The migration starts processing sales on the existing simulated date when the operator next advances it. Previously elapsed days are left as recorded.
+
+The clock shows today, which has yet to sell. Advancing from A to B records sales for A through B−1. Due deliveries enter stock before that day's sales. Deliveries due on B are available on arrival at B, and B's sales wait for the next advance. Sales continue after the March 15 planning deadline.
+
+Each elapsed day gets one history row per active SKU. `units` is fulfilled sales and `unmet_units` records the remainder, including on days with zero stock. The existing demand estimator sums fulfilled sales over the 90 calendar days before today. See the [scenario run log](STAGE4.md#exercise-2-task-2-run-log) for the PAPER examples and how the assignment's PAPER pattern differs from the seeded history.
+
+Both interfaces call the same operator function with the expected starting date. A repeat with an already processed starting date is rejected. The run lock and daily history key prevent overlapping writes, and a failed advance rolls back its sales, receipts, and clock changes together.
 
 ## Checkpoints
 

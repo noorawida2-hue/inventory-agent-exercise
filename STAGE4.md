@@ -28,7 +28,7 @@ Use a sent disruption or consolidation order. The local test checks all three ph
 
 1. A draft reserves budget and cumulative units and leaves on-hand and on-order stock at their starting values. Repeating the identical draft with the same scenario-and-supplier key returns the same order.
 2. Sending moves its quantity onto the on-order balance while leaving on-hand stock unchanged. Repeating the send preserves the order ID and dates.
-3. Before the due date, receipt changes nothing. Once the simulated clock reaches the due date, receipt adds the quantity to on hand and removes it from on order. Running receipt again credits zero additional orders. Budget and cumulative units remain reserved for that run.
+3. Clock advancement records sales for the elapsed days and credits each due delivery once. A delivery due on the new current date is available immediately, before that date's sales. Budget and cumulative units remain reserved for that run.
 
 For a persistent conversation, save the thread ID, close the session, and reopen it without resetting. Supply the ID as `PREFLIGHT_THREAD_ID` to compare the saved checkpoint across two connections, then enter it in **Restore a thread**. Ask a follow-up on that ID. For the next scenario, reset and use the new ID.
 
@@ -38,7 +38,7 @@ Each deterministic exercise used the Python service and real RPCs in disposable 
 
 | Scenario | Observed result |
 | --- | --- |
-| Disruption | The planner chose West for 190 paper units, due March 4. One simulated order was sent. On hand / on order was 160 / 0 after drafting, 160 / 190 after sending, and 350 / 0 after receipt. North's master lead stayed at 2 days. Draft and send retries returned the same saved order; a second receipt credited zero orders. |
+| Disruption | The planner chose West for 190 paper units, due March 4. One simulated order was sent. With daily sales enabled, on hand / on order is 160 / 0 after drafting, 160 / 190 after sending, and 288 / 0 on March 4 after 62 sales and receipt. North's master lead stays at 2 days. Draft and send retries return the same saved order, and a second receipt credits zero orders. |
 | Anomaly | The 90-day total fell from 1,983 to 1,072 boxes. The exclusion removed 911 boxes, including the 900 one-off boxes and 11 ordinary boxes. Both calculations used 90 days. The selected feasible Desk EOQ fell from 1,200 to 960 boxes. The decision log captured the ID and there were zero orders. |
 | Consolidation | The three separate Desk quotes totaled $750. The combined three-line order cost $620, was sent once, and logged $130 in savings. |
 | Budget | The planner returned $12,091 against $20,000, including 40 toner units and 25 chairs. It returned no residual stockout gaps by March 15 for these fixtures. There were zero orders. |
@@ -64,4 +64,24 @@ For each run, record the run date, thread ID, actual tool calls and results, sav
 - A missing checkpoint on first preflight is expected when no thread ID is supplied. A saved ID only resumes the same active run. For a stale run, preserve the earlier record and use the fresh ID printed for the current run.
 - If an order response is uncertain, inspect persisted orders before retrying. Use the original key for an identical draft. An idempotency conflict is evidence to inspect, not a reason to split the order or change the key.
 - If the independent cap probes are needed again, use the isolated PostgreSQL tests. The probes roll back and should not be run against the hosted assignment database.
+
+## Exercise 2 Task 2 run log
+
+Migration `07_daily_sales.sql` was exercised on an isolated local PostgreSQL database. The hosted scenario was left alone.
+
+| Simulated date | PAPER fulfilled sales | PAPER unmet demand | PAPER on hand |
+| --- | --- | --- | --- |
+| March 8 | March 1–7 in order were 20, 22, 20, 20, 22, 24 and 12, totaling 140 | 0 | 20 |
+| March 10 | March 8 sold 20 and March 9 sold 0, bringing the cumulative total to 160 | 22 on March 9 | 0 |
+
+On March 10, the estimator counted 1,785 fulfilled units from December 10, 2025 through March 9, 2026, a 90-calendar-day window. The 22 unmet units remain visible in sales history. In a separate run, a 100-ream delivery due March 9 allowed 22 reams to sell that day, leaving 78 on hand on March 10. Advancing to March 17 also recorded March 16 sales and unmet demand.
+
+The historical seed's Monday–Sunday offsets are −2, 0, +1, +3, +2, −1 and −3. They would produce a different PAPER sequence from the assignment. The migration uses the assignment's exact weekly PAPER profile for future days and the seed offsets for all other SKUs. Historical sales and the original seed migration are preserved.
+
+Changed test assumptions
+
+- The disruption lifecycle now deducts 62 PAPER sales for March 1–3 before adding the March 4 delivery. With the 190-ream order, the expected on-hand balance changes from 350 to 288.
+- The consolidation SQL check now expects 165 PENS on March 4. It starts with 96, sells 31 over March 1–3, and adds 100 on March 4. Clock advancement already receives the delivery, so the first standalone receipt call is a retry and returns zero.
+- The Gradio mock expects one transactional clock call carrying the displayed start date. The old mock expected separate clock and receipt calls. The new mock verifies clock and order refresh from the database result.
+- The catalog check measures the 180-day seed span before March 1, since advancing the clock legitimately extends the full history.
 

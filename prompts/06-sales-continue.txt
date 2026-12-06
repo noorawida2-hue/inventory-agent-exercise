@@ -1,0 +1,117 @@
+Implement Exercise 2, Task 2: Sales Continue Over Time.
+
+We have completed Exercise 1 and Exercise 2 Task 1 (Gradio UI). Continue working on the existing `exercise-2-inventory-extension` Git branch.
+
+**First, inspect the existing repository and the relevant implementation:**
+- `inventory_agent/inventory_tools.py`
+- Existing migrations, especially `002_inventory_seed.sql` and `003_inventory_order_functions.sql`
+- Clock advancement and `receive_due` implementation
+- `get_sales_history`, `estimate_demand`, and `predict_stockout`
+- Gradio clock controls
+- Notebook generator and existing tests
+
+**Goal**
+
+Extend the inventory simulation so that advancing the simulated clock also processes daily sales, instead of only receiving orders.
+
+Do not create a separate simulation engine. Extend the existing database-backed system and preserve the architecture and security rules from Exercise 1.
+
+**Required behavior**
+
+1. Use the following exact clock convention:
+   - The current simulated date means "today, not yet sold."
+   - Advancing the clock from date A to date B processes sales for days A through B-1.
+   - Deliveries due on a date become available before that day's sales.
+   - Products may sell stock received on the same date.
+
+2. Generate deterministic daily demand for every active product using the original seeded weekly sales pattern from `002_inventory_seed.sql`.
+
+3. Decrease actual on-hand inventory according to the quantity that can be fulfilled. Inventory must never become negative.
+
+4. When demand exceeds available stock:
+   - Record the actual fulfilled sales.
+   - Record unmet demand separately and accurately.
+   - Do not fabricate sales that could not be fulfilled.
+   - Do not silently discard the unmet demand.
+
+5. Add exactly one daily sales-history record per active product for each processed day, including zero-sales days where necessary.
+
+6. Ensure clock advancement is transactional, repeat-safe, and consistent with simulated purchase-order receipts. Repeated processing must not create duplicate sales or receive the same purchase order twice.
+
+7. Keep selling after the March 15 deadline. The deadline remains a separate planning constraint, not a reason to stop the simulation.
+
+8. Ensure `estimate_demand` continues using the 90 calendar days immediately preceding the simulated date, including newly generated sales.
+
+9. Ensure the notebook and Gradio UI both use the same updated clock advancement implementation. Do not duplicate the sales logic in UI callbacks.
+
+**Mandatory acceptance examples from the assignment**
+
+Example A: No purchase orders, PAPER starts with 160 reams on March 1.
+
+Advancing to March 8 must process daily PAPER demand:
+
+- March 1: 20
+- March 2: 22
+- March 3: 20
+- March 4: 20
+- March 5: 22
+- March 6: 24
+- March 7: 12
+
+Total: 140 sold.
+
+Expected PAPER on-hand inventory on March 8: 20 reams.
+
+Example B: Continue advancing to March 10.
+
+- March 8: sell the remaining 20 reams.
+- March 9: record 22 reams of unmet demand.
+- On-hand inventory remains zero and never becomes negative.
+
+Example C: A delivery due on a given day can be sold on that same day.
+
+Example D: Advancing beyond March 15 continues generating daily sales.
+
+Example E: `estimate_demand` on March 10 uses the preceding 90 days, including the newly processed sales.
+
+**Database and implementation requirements**
+
+- Create a NEW numbered SQL migration for any schema or database-function changes.
+- Do not rewrite already applied migrations.
+- Respect existing RLS, RPC authorization, purchasing constraints, and simulated run isolation.
+- Preserve existing purchase-order idempotency, budgets, caps, and supplier master data.
+- Keep clock advancement and scenario reset as human-only operations, never model-facing tools.
+- Keep the agent's original 13 model-facing tools unchanged for this task.
+- Update existing tests and demonstrations that incorrectly assume advancing the clock does not cause sales.
+- Explain every changed test assumption in the run log.
+
+**Testing and documentation**
+
+1. Save this complete implementation prompt as `prompts/06-sales-continue.txt`.
+2. Add focused tests for all acceptance examples, unmet demand, zero inventory, delivery-before-sales ordering, 90-day demand updates, and repeated clock advancement.
+3. Test the Gradio clock control with mocked backend services.
+4. Run `python -m pytest -q`.
+5. Regenerate the self-contained Colab notebook using the existing generator.
+6. Validate notebook structure, syntax, and cleared execution outputs.
+7. Update README and the relevant scenario documentation with the new clock behavior and any changed test assumptions.
+8. Review Git changes and perform a secret scan.
+9. Commit only after successful validation with the message:
+   `Exercise 2 Task 2: simulate daily sales over time`
+
+**Important**
+
+Do not start Task 3.
+
+Do not reset or mutate my existing live Supabase scenario data just to run tests. Use isolated test databases or mocks. If a real integration test environment is unavailable, report the limitation explicitly.
+
+**Final report**
+
+Provide:
+- All changed and added files
+- New migration filename and whether it was actually applied
+- Exact outputs for the March 8 and March 10 PAPER examples
+- Daily sales and unmet-demand behavior
+- Unit and integration test results
+- Notebook validation status
+- Any remaining limitations
+- Git commit hash and working-tree status.

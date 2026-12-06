@@ -42,6 +42,8 @@ A completed preflight leaves the second database connection open for the graph. 
 
 For a new run, set the scenario name and enable **Reset a scenario**, then save the thread ID it prints. Reset replaces the exercise's demo data. Enable and run the **Scenario** cell, then enable **Outcome checks** to review persisted results. Disruption and consolidation may create and send simulated orders. The other scenario prompts ask for analysis only. Follow-up, clock advancement and receipt, and connection closing have separate cells. After each action, put its flag back to `False` before using **Run all** again.
 
+The clock cell needs [migration 07](migrations/07_daily_sales.sql). It records fulfilled sales and unmet demand for each elapsed day, with deliveries available before that day's sales. The new simulated date has yet to sell. The Gradio clock uses the same database operation.
+
 To resume after a runtime restart, keep reset disabled. Rerun setup and application cells. In live preflight, optionally enter your saved current-run thread ID to verify conversation recovery. Then enter that same ID in **Restore a thread**. A scenario reset creates a new run and requires a new thread ID. If a turn stops mid-write, inspect the saved orders and checkpoint history before retrying.
 
 ## Local development and verification

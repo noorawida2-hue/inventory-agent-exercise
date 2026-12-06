@@ -63,9 +63,9 @@ declare run uuid := (select run_id from inventory.demo_state);
 begin
     perform pg_temp.assert_ok(inventory.receive_due(run) = 0, 'cannot receive early');
     perform pg_temp.assert_ok(inventory.advance_clock(run,3) = date '2026-03-04', 'explicit clock advancement');
-    perform pg_temp.assert_ok(inventory.receive_due(run) = 1, 'receive one due order');
     perform pg_temp.assert_ok(inventory.receive_due(run) = 0, 'receipt retry');
-    perform pg_temp.assert_ok((select on_hand = 196 from inventory.stock where sku = 'PENS'), 'stock credited once');
+    perform pg_temp.assert_ok((select on_hand = 165 from inventory.stock where sku = 'PENS'),
+        '31 pens sold before clock reaches March 4 and 100 credited once on March 4');
     perform pg_temp.assert_ok((select (p->>'on_order')::int = 0
         from jsonb_array_elements(public.inventory_snapshot()->'products') p where p->>'sku' = 'PENS'), 'receipt removes on_order');
     perform pg_temp.assert_ok(inventory.reset_demo('disruption') <> run, 'reset rotates run ID');

@@ -247,11 +247,96 @@ class PostgresTests(unittest.TestCase):
         self.assertEqual(service.send_purchase_order(run, str(draft["order_id"])), sent)
         service.log_decision(run, "Local test: North master 2 days, effective 21; West 3 meets March 15.")
         self.assert_outcome(operator, service, rpc)
-        self.assertEqual(advance_and_receive(operator, run, 2)["received_orders"], 0)
-        self.assertEqual(advance_and_receive(operator, run, 1)["received_orders"], 1)
+        self.assertEqual(advance_and_receive(operator, run, 2, expected_date="2026-03-01")["received_orders"], 0)
+        self.assertEqual(advance_and_receive(operator, run, 1, expected_date="2026-03-03")["received_orders"], 1)
         self.assertEqual(operator.execute("select inventory.receive_due(%s) as count", (run,)).fetchone()["count"], 0)
-        self.assertEqual(stock(), (160 + quantity, 0, quantity))
-        print(f"OBSERVED disruption: West {quantity} units; stock (on hand/on order) 160/0 -> 160/{quantity} -> {160+quantity}/0")
+        self.assertEqual(stock(), (98 + quantity, 0, quantity))
+        print(f"OBSERVED disruption: West {quantity} units; sold 62 before receipt; on hand / on order "
+              f"160 / 0 -> 160 / {quantity} -> {98 + quantity} / 0")
+
+    def test_paper_daily_sales_stockout_and_rolling_demand(self):
+        from inventory_agent.scenarios import advance_and_receive
+
+        operator, service, _, run = self.scenario("disruption")
+
+        def march_sales():
+            return [(row["sale_date"], row["units"], row["unmet_units"])
+                    for row in service.get_sales_history("PAPER") if row["sale_date"] >= "2026-03-01"]
+
+        self.assertEqual(advance_and_receive(operator, run, 7, expected_date="2026-03-01"),
+                         {"clock": "2026-03-08", "received_orders": 0})
+        week = [(f"2026-03-{day:02}", units, 0)
+                for day, units in enumerate([20, 22, 20, 20, 22, 24, 12], start=1)]
+        self.assertEqual(march_sales(), week)
+        self.assertEqual(service.list_inventory()["products"][0]["on_hand"], 20)
+        with self.assertRaisesRegex(RuntimeError, "Clock advance could not be confirmed"):
+            advance_and_receive(operator, run, 7, expected_date="2026-03-01")
+        self.assertEqual(march_sales(), week)
+        self.assertEqual(service.list_inventory()["state"]["sim_date"], "2026-03-08")
+        self.assertEqual(advance_and_receive(operator, run, 2, expected_date="2026-03-08")["clock"], "2026-03-10")
+        self.assertEqual(march_sales(), week + [("2026-03-08", 20, 0), ("2026-03-09", 0, 22)])
+        self.assertEqual(service.list_inventory()["products"][0]["on_hand"], 0)
+        demand = service.estimate_demand("PAPER")
+        self.assertEqual((demand["from"], demand["through"], demand["calendar_days"], demand["units"]),
+                         ("2025-12-10", "2026-03-09", 90, 1785))
+
+        self.assertEqual(advance_and_receive(operator, run, 7, expected_date="2026-03-10")["clock"], "2026-03-17")
+        self.assertEqual(len(march_sales()), 16)
+        self.assertEqual(march_sales()[-1], ("2026-03-16", 0, 22))
+        self.assertEqual(service.list_inventory()["state"]["deadline"], "2026-03-15")
+        self.assertEqual(operator.execute(
+            "select count(*) as count from inventory.sales_history where sku <> 'PAPER' and sale_date >= '2026-03-01'"
+        ).fetchone()["count"], 0)
+
+    def test_delivery_can_sell_on_due_date_during_multi_day_advance(self):
+        from inventory_agent.scenarios import advance_and_receive
+
+        operator, service, _, run = self.scenario("disruption")
+        advance_and_receive(operator, run, 5, expected_date="2026-03-01")
+        draft = service.create_purchase_order(run, "west", str(uuid4()), [{"sku": "PAPER", "quantity": 100}])
+        sent = service.send_purchase_order(run, draft["order_id"])
+        self.assertEqual(sent["due_on"], "2026-03-09")
+        self.assertEqual(advance_and_receive(operator, run, 4, expected_date="2026-03-06"),
+                         {"clock": "2026-03-10", "received_orders": 1})
+        sales = {row["sale_date"]: (row["units"], row["unmet_units"]) for row in service.get_sales_history("PAPER")}
+        self.assertEqual(sales["2026-03-08"], (20, 0))
+        self.assertEqual(sales["2026-03-09"], (22, 0))
+        self.assertEqual(service.list_inventory()["products"][0]["on_hand"], 78)
+        order = service.list_inventory()["orders"][0]
+        self.assertEqual((order["status"], order["received_on"]), ("received", "2026-03-09"))
+        self.assertEqual(operator.execute("select inventory.receive_due(%s) as count", (run,)).fetchone()["count"], 0)
+
+    def test_all_active_skus_zero_demand_and_clock_permissions(self):
+        from inventory_agent.scenarios import advance_and_receive
+
+        operator, service, rpc, run = self.scenario("budget")
+        with self.assertRaises(self.pg.errors.InsufficientPrivilege):
+            rpc.connection.execute("select * from inventory.advance_clock_with_sales(%s, 1, date '2026-03-01')", (run,))
+        advance_and_receive(operator, run, 1, expected_date="2026-03-01")
+        rows = operator.execute("""
+            select sku, units, unmet_units from inventory.sales_history where sale_date = date '2026-03-01'
+        """).fetchall()
+        self.assertEqual(len(rows), 12)
+        sales = {row["sku"]: (row["units"], row["unmet_units"]) for row in rows}
+        self.assertEqual(sales["STAPLES"], (0, 0))
+        self.assertEqual(sales["PENS"], (9, 0))
+        self.assertEqual(sales["PAPER"], (20, 0))
+
+    def test_failed_advance_rolls_back_sales_clock_and_stock(self):
+        from inventory_agent.scenarios import advance_and_receive
+
+        operator, service, _, run = self.scenario("disruption")
+        order = service.create_purchase_order(run, "west", str(uuid4()), [{"sku": "PAPER", "quantity": 100}])
+        service.send_purchase_order(run, order["order_id"])
+        operator.execute("insert into inventory.sales_history (sku, sale_date, units) values ('PAPER', '2026-03-05', 0)")
+        with self.assertRaisesRegex(RuntimeError, "Clock advance could not be confirmed"):
+            advance_and_receive(operator, run, 5, expected_date="2026-03-01")
+        inventory = service.list_inventory()
+        self.assertEqual(inventory["state"]["sim_date"], "2026-03-01")
+        self.assertEqual(inventory["products"][0]["on_hand"], 160)
+        self.assertEqual(inventory["orders"][0]["status"], "sent")
+        self.assertEqual([row["sale_date"] for row in service.get_sales_history("PAPER")
+                          if row["sale_date"] >= "2026-03-01"], ["2026-03-05"])
 
     def test_scenario_anomaly(self):
         operator, service, rpc, run = self.scenario("anomaly")

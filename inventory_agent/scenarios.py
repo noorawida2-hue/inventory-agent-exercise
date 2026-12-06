@@ -52,18 +52,17 @@ def reset_with_new_thread(connection, scenario):
     return new_thread_id(row["run_id"])
 
 
-def advance_and_receive(connection, run_id, days):
+def advance_and_receive(connection, run_id, days, *, expected_date):
     if type(days) is not int or days <= 0:
         raise ValueError("Clock must advance by positive whole days.")
     try:
-        with connection.transaction():
-            clock = connection.execute("select inventory.advance_clock(%s, %s) as clock",
-                                       (UUID(str(run_id)), days)).fetchone()["clock"]
-            received = connection.execute("select inventory.receive_due(%s) as orders",
-                                          (UUID(str(run_id)),)).fetchone()["orders"]
+        result = connection.execute(
+            "select clock, received_orders from inventory.advance_clock_with_sales(%s, %s, %s)",
+            (UUID(str(run_id)), days, expected_date),
+        ).fetchone()
     except Exception:
-        raise RuntimeError("Clock or receipt outcome is uncertain. Inspect the saved clock and order statuses before retrying.") from None
-    return {"clock": clock.isoformat(), "received_orders": received}
+        raise RuntimeError("Clock advance could not be confirmed. Inspect the date, sales and orders before retrying.") from None
+    return {"clock": result["clock"].isoformat(), "received_orders": result["received_orders"]}
 
 
 def outcome_checks(connection, service, messages=()):

@@ -1,5 +1,4 @@
-from contextlib import nullcontext
-from datetime import date, timedelta
+from datetime import date
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -35,25 +34,19 @@ class Simulation:
             self.orders.append(data)
         return SimpleNamespace(execute=lambda: SimpleNamespace(data=data))
 
-    def transaction(self):
-        return nullcontext()
-
     def execute(self, sql, params):
         self.operator_calls.append((sql, params))
         if sql == "select inventory.reset_demo(%s) as run_id":
             result = {"run_id": self.reset(params[0])}
-        elif sql == "select inventory.advance_clock(%s, %s) as clock":
-            assert params[0] == UUID(self.state["run_id"])
-            clock = date.fromisoformat(self.state["sim_date"]) + timedelta(days=params[1])
-            self.state["sim_date"] = clock.isoformat()
-            result = {"clock": clock}
         else:
-            assert sql == "select inventory.receive_due(%s) as orders"
-            assert params == (UUID(self.state["run_id"]),)
+            assert sql == "select clock, received_orders from inventory.advance_clock_with_sales(%s, %s, %s)"
+            assert params == (UUID(self.state["run_id"]), 3, "2026-03-01")
+            clock = date(2026, 3, 4)
+            self.state["sim_date"] = clock.isoformat()
             for order in self.orders:
                 if order["status"] == "sent":
                     order["status"] = "received"
-            result = {"orders": []}
+            result = {"clock": clock, "received_orders": 1}
         return SimpleNamespace(fetchone=lambda: result)
 
 
@@ -123,15 +116,16 @@ def test_clock_verifies_run_and_refreshes_date_and_order_status(setup_ui):
     ui, db, _, _ = setup_ui
     thread = ui.load(None).thread_id
     db.orders.append({"order_id": "test-order", "supplier_id": "west", "status": "sent", "total": 100})
-    assert "positive whole" in ui.advance(thread, 1.25).status
+    assert "positive whole" in ui.advance(thread, 1.25, "2026-03-01").status
     assert not db.operator_calls
-    updated = ui.advance(thread, 3.0)
+    updated = ui.advance(thread, 3.0, "2026-03-01")
     assert updated.thread_id == thread
     assert updated.sim_date == "2026-03-04"
     assert updated.orders[0][2] == "received"
+    assert "Daily sales" in updated.status
     db.reset("budget")
-    assert "could not be verified" in ui.advance(thread, 1).status
-    assert len(db.operator_calls) == 2
+    assert "could not be verified" in ui.advance(thread, 1, "2026-03-04").status
+    assert len(db.operator_calls) == 1
 
 
 def test_tool_isolation_read_only_default_and_safe_errors(setup_ui):

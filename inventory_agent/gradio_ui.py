@@ -90,7 +90,7 @@ class InventoryUI:
             return self._read_view(thread_id, "Reset could not be confirmed. Check the active scenario before retrying.")
         return self._read_view(thread_id, "Scenario reset. A new conversation is ready.")
 
-    def advance(self, thread_id, days):
+    def advance(self, thread_id, days, expected_date):
         if (type(days) not in (int, float) or not 0 < days <= 2_147_483_647 or days != int(days)):
             return self._read_view(thread_id, "Enter a positive whole number of days.")
         try:
@@ -99,10 +99,10 @@ class InventoryUI:
         except Exception:
             return self._read_view(thread_id, "The active run could not be verified. Refresh before advancing.")
         try:
-            advance_and_receive(self.connection, run_id, int(days))
+            advance_and_receive(self.connection, run_id, int(days), expected_date=expected_date)
         except Exception:
             return self._read_view(thread_id, "Clock advance could not be confirmed. Check the date and orders before retrying.")
-        return self._read_view(thread_id, "Clock advanced and due orders processed.")
+        return self._read_view(thread_id, "Clock advanced. Daily sales and due orders processed.")
 
 
 def build_gradio_app(service, graph, connection):
@@ -148,8 +148,8 @@ def build_gradio_app(service, graph, connection):
               [*outputs, request, allow_orders], **event)
         reset.click(lambda thread, selected: values(controller.reset(thread, selected)),
                     [browser_thread, choice], outputs, **event)
-        advance.click(lambda thread, count: values(controller.advance(thread, count)),
-                      [browser_thread, days], outputs, **event)
+        advance.click(lambda thread, count, today: values(controller.advance(thread, count, today)),
+                      [browser_thread, days, sim_date], outputs, **event)
     return app.queue(max_size=16)
 
 

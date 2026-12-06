@@ -175,9 +175,9 @@ else:
     messages = run_turn(graph, service, thread_id, FOLLOW_UP, allow_orders=False)
 """)
     markdown("receive-help", """
-## Advance the clock and receive due orders
+## Advance the clock, process sales, and receive orders
 
-Operator-only. Choose the number of simulated days and run this cell deliberately.
+Operator-only. Choose the number of simulated days and run this cell deliberately. The current date has yet to sell. Each elapsed day receives its deliveries before selling, and deliveries due on the new current date are available immediately.
 """)
     code("receive", """ADVANCE_AND_RECEIVE = False
 DAYS_TO_ADVANCE = 3
@@ -185,9 +185,9 @@ if not ADVANCE_AND_RECEIVE:
     print("SKIP Clock and receipt. Enable only to advance the demo clock and receive due orders.")
 else:
     require_notebook_session(globals(), needs_thread=True)
-    current_run = service.list_inventory()["state"]["run_id"]
-    thread_config(thread_id, current_run)
-    print(advance_and_receive(db, current_run, DAYS_TO_ADVANCE))
+    current = service.list_inventory()["state"]
+    thread_config(thread_id, current["run_id"])
+    print(advance_and_receive(db, current["run_id"], DAYS_TO_ADVANCE, expected_date=current["sim_date"]))
 """)
     markdown("gradio-help", """
 ## Open the Gradio interface in a local runtime
