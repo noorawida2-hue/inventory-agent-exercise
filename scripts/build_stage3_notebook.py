@@ -15,6 +15,7 @@ MODULES = (
     ("agent.py", "Agent instructions, graph and message trace"),
     ("session.py", "Colab secrets, model probe and PostgreSQL checkpoint session"),
     ("scenarios.py", "Scenario prompts and operator-only acceptance checks"),
+    ("gradio_ui.py", "Gradio manager interface"),
 )
 
 
@@ -56,10 +57,14 @@ In the **Secrets** panel enable Notebook access for `OPENAI_API_KEY`, `OPENAI_MO
 
 Setup uses the active notebook interpreter. If it asks for a restart, choose **Runtime → Restart session** and rerun this cell. Keep the same runtime so the installed packages remain available. Continue once the version, package and import checks report PASS.
 """)
-    pins = (ROOT / "requirements-stage3.txt").read_text(encoding="utf-8-sig").splitlines()
-    pins = [line for line in pins if line and not line.startswith("#")]
+    pins = [
+        line
+        for filename in ("requirements-stage3.txt", "requirements-ui.txt")
+        for line in (ROOT / filename).read_text(encoding="utf-8-sig").splitlines()
+        if line and not line.startswith(("#", "-r "))
+    ]
     if not pins or any("==" not in pin for pin in pins):
-        raise ValueError("The Stage 3 dependency file must contain only exact pins.")
+        raise ValueError("The notebook dependency files must specify exact pins.")
     code("install", inline_source("bootstrap.py") + """
 
 DEPENDENCIES_READY = False
@@ -184,6 +189,19 @@ else:
     thread_config(thread_id, current_run)
     print(advance_and_receive(db, current_run, DAYS_TO_ADVANCE))
 """)
+    markdown("gradio-help", """
+## Open the Gradio interface in a local runtime
+
+After live preflight, set `LAUNCH_UI = True` when running this notebook on your own computer. Open the local address printed by Gradio. The app keeps the conversation on refresh as long as the server is running and the scenario has not been reset. The hosted Colab runtime can still use the notebook controls above. Close the interface before continuing with notebook controls for the same run.
+""")
+    code("launch-ui", """LAUNCH_UI = False
+if LAUNCH_UI:
+    require_notebook_session(globals())
+    if globals().get("gradio_app") is not None:
+        gradio_app.close()
+    gradio_app = build_gradio_app(service, graph, db)
+    launch_gradio_app(gradio_app, prevent_thread_lock=True)
+""")
     markdown("close-help", """
 ## Close connections
 
@@ -195,6 +213,9 @@ if not CLOSE_SESSION:
 elif globals().get("active_session") is None:
     print("No active session to close.")
 else:
+    if globals().get("gradio_app") is not None:
+        gradio_app.close()
+        gradio_app = None
     closing_session = active_session
     active_session = None
     thread_id = None

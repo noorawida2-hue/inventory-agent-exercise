@@ -72,7 +72,8 @@ class KernelBootstrapTests(unittest.TestCase):
         cells = [cell for cell in notebook["cells"] if cell["cell_type"] == "code"]
         ids = [cell["id"] for cell in cells]
         self.assertEqual(ids[:8], ["install", "calculations", "planning", "service", "tools", "agent", "session", "scenarios"])
-        self.assertEqual(ids[8:], ["open", "restore", "reset", "run", "outcome", "followup", "receive", "close"])
+        self.assertEqual(ids[8:], ["gradio_ui", "open", "restore", "reset", "run", "outcome", "followup",
+                                   "receive", "launch-ui", "close"])
         for cell in cells:
             self.assertEqual(cell["outputs"], [])
             self.assertIsNone(cell["execution_count"])
@@ -88,7 +89,9 @@ class KernelBootstrapTests(unittest.TestCase):
         assignment = next(node for node in install.body if isinstance(node, ast.Assign)
                           and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "PINNED_PACKAGES")
         self.assertEqual(ast.literal_eval(assignment.value), [
-            line for line in (ROOT / "requirements-stage3.txt").read_text(encoding="utf-8-sig").splitlines()
-            if line and not line.startswith("#")
+            line
+            for filename in ("requirements-stage3.txt", "requirements-ui.txt")
+            for line in (ROOT / filename).read_text(encoding="utf-8-sig").splitlines()
+            if line and not line.startswith(("#", "-r "))
         ])
 

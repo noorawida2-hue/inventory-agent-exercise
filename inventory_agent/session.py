@@ -150,6 +150,13 @@ def open_colab_session(saved_thread_id=None, *, report=print):
     """Run a read-only live preflight and keep the second database connection for the graph."""
     secrets = read_colab_secrets()
     report("PASS All five Colab Secrets are accessible. Values hidden.")
+    with open_inventory_session(secrets, saved_thread_id, report=report) as session:
+        yield session
+
+
+@contextmanager
+def open_inventory_session(secrets, saved_thread_id=None, *, report=print):
+    """Open the existing inventory graph with server-side credentials."""
     url = secrets["SUPABASE_URL"].strip().rstrip("/")
     pooler = session_pooler_options(secrets["SUPABASE_DB_URI"])
     if url != f"https://{PROJECT_REF}.supabase.co":
@@ -192,7 +199,7 @@ def open_colab_session(saved_thread_id=None, *, report=print):
             model = ChatOpenAI(model=secrets["OPENAI_MODEL"].strip(), api_key=secrets["OPENAI_API_KEY"],
                                http_client=model_http, timeout=45, max_retries=1)
         except Exception:
-            raise RuntimeError("Could not initialize the OpenAI client. Verify the Colab model and API key settings.") from None
+            raise RuntimeError("Could not initialize the OpenAI client. Verify the model and API key settings.") from None
         validate_model(model, service)
         report("PASS OpenAI returned a valid tool call. The probe did not execute that tool.")
         yield service, build_graph(service, model, saver), connection

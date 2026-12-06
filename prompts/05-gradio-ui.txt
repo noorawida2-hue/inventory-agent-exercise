@@ -1,0 +1,55 @@
+Implement Exercise 2, Task 1: A Gradio UI, based on the existing Exercise 1 inventory-agent repository.
+
+
+
+First, inspect the existing code, especially `inventory_agent.py`, `inventory_tools.py`, the scenario reset and clock utilities, and the Google Colab notebook.
+
+
+
+**Requirements**
+
+1. Build a functional Gradio browser interface that uses the EXISTING LangGraph graph, InventoryService tools, Supabase database, and PostgreSQL checkpoint persistence. Do not create a separate agent or duplicate business logic.
+2. Provide a chat interface:
+   - Accept manager requests.
+   - Display user and assistant messages.
+   - Show helpful errors without leaking credentials.
+   - Preserve a stable thread ID so refreshing the browser can continue the same conversation.
+3. Provide human-operated controls:
+   - A dropdown to select a scenario.
+   - A button to reset the selected scenario, generating a new run ID and thread ID.
+   - A numeric input and button to advance the simulation clock by a selected number of days.
+   - These operations must NEVER be exposed to the model as LangChain tools.
+4. Display the current simulation state:
+   - Simulated date.
+   - Remaining shared budget.
+   - Current purchase orders and their statuses.
+   - Refresh the displayed state after each agent response, reset, and clock advancement.
+5. Security and architecture:
+   - Read all API keys and connection credentials from environment variables or Colab Secrets.
+   - Do not put credentials in the UI, URLs, logs, source files, or notebook outputs.
+   - Ensure the browser cannot use arbitrary SQL or directly bypass validated purchasing RPCs.
+   - Reuse the existing persistence and error-handling mechanisms.
+   - Support the existing Python 3.12 environment and pinned dependencies.
+6. Development and validation:
+   - Save THIS exact implementation prompt as `prompts/05-gradio-ui.txt`.
+   - Add focused automated tests for chat integration, thread persistence, reset, clock controls, state refresh, and tool isolation.
+   - Run `python -m pytest -q`.
+   - Regenerate the self-contained Colab notebook using the project's existing generator.
+   - Validate the notebook and verify its outputs are cleared.
+   - Update README with setup, startup, usage, and troubleshooting instructions for Gradio.
+   - Do not expose credentials or commit local environment files.
+   - Do not proceed to Task 2.
+7. If the environment cannot launch a real browser or connect to Supabase, test the UI callbacks with mocks and explicitly report which live checks remain unverified. Never claim live UI verification without performing it.
+8. After implementation, review the changes, run a secret scan, and create a Git commit on the active branch with the message:\
+   `Exercise 2 Task 1: add Gradio inventory UI`
+
+**Acceptance criteria**
+
+- A manager can submit a request and receive an answer from the existing agent.
+- Browser refresh can restore the same conversation.
+- Reset and clock advancement work through human controls only.
+- The UI shows the simulated date, remaining budget, and orders.
+- The displayed state updates after each operation.
+- The model's available tool list remains restricted to the original 13 tools.
+
+Report the changed files, test results, notebook validation, Git commit hash, and any remaining limitations.

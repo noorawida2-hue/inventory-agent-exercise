@@ -4,6 +4,43 @@ The Python service, tool schemas, and test instructions are documented in [Stage
 The self-contained Colab agent and checkpoint setup are documented in [Stage 3](STAGE3.md).
 The five scenario exercises, evidence checks, and run results are documented in [Stage 4](STAGE4.md).
 
+## Exercise 2 Gradio interface
+
+The browser runs against the same inventory service, LangGraph agent, and PostgreSQL checkpoint schema as the Colab notebook. Install the UI dependencies in a Python 3.12 environment from the repository root.
+
+```sh
+python -m pip install -r requirements-ui.txt
+python -m inventory_agent.web
+```
+
+Before starting, supply `OPENAI_API_KEY`, `OPENAI_MODEL`, `SUPABASE_URL`, `SUPABASE_KEY`, and `SUPABASE_DB_URI` to the server process through environment variables. The UI uses the same project, SSL session-pooler URI, and pre-applied migrations as the [Stage 3 setup](STAGE3.md). The database identity also needs permission to run the scenario reset, clock, and receipt functions. The startup preflight makes one model tool-call probe. Keep credentials out of chat and use a private terminal or secret manager to set them.
+
+Open `http://127.0.0.1:7860` in your browser. The server binds to loopback for a single manager exercising a shared simulation.
+
+- **Chat** accepts manager requests. Select **Allow simulated orders for this request** when you want to authorize simulated purchasing. The checkbox clears after submission.
+- **Reset scenario and start new conversation** replaces the shared simulation fixtures and creates a new run and conversation. The active scenario is shown separately from the reset dropdown.
+- **Advance clock** accepts positive whole days. It advances the simulated date and processes due orders through the existing operator functions.
+- **Refresh the browser** to reload the conversation from PostgreSQL and read current state. Use the same browser profile and local address while the server is running. Gradio’s browser storage is scoped to that server instance. PostgreSQL checkpoints are retained after a server restart, and a scenario reset starts a new conversation for the new run.
+
+The self-contained notebook also includes a loopback launcher for a notebook running on your own computer. Its preflight uses the notebook’s Colab Secrets. Hosted Colab users can use the existing notebook controls.
+
+### Troubleshooting
+
+- If startup fails, verify the five configuration names, the Supabase project, the SSL pooler credentials, the migration ledger, and model access. Check whether another process is using port 7860. If a control fails, check the operator grants.
+- If a response or operator action could not be confirmed, inspect the current date and orders before retrying. An interrupted turn may have saved a simulated write.
+- If refresh opens a new conversation, check whether the server restarted, the scenario changed, or the browser cleared its site data.
+
+Run the automated tests after installing pytest. PostgreSQL integration tests require an explicitly configured isolated local test database.
+
+```sh
+python -m pip install pytest
+python -m pytest -q
+python scripts/build_stage3_notebook.py
+python scripts/build_stage3_notebook.py --check
+```
+
+Run `scripts/test_stage3_inline.py` separately with an absolute path from outside the checkout to verify the notebook without the project package on the import path.
+
 This exercise is seeded in the Supabase project `inventory-agent-exercise` (`sbsojfeiotuajuzrwzdu`). It starts in the budget scenario on March 1, 2026, with a March 15 deadline and a shared USD 20,000 budget. The date advances only through the operator clock function. The deadline is a planning target.
 
 | Scenario | Active SKUs | Signal |

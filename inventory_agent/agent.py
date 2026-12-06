@@ -155,15 +155,17 @@ def run_turn(graph, service, thread_id, prompt, *, allow_orders=False, show=show
             raise RuntimeError("Thread has an unfinished turn")
     except Exception:
         raise RuntimeError("Thread state unavailable or unfinished. Inspect current orders and checkpoint history before continuing.") from None
-    print("THREAD", thread_id)
     human = HumanMessage(content=prompt)
-    show(human)
+    if show is not None:
+        print("THREAD", thread_id)
+        show(human)
     try:
         for update in graph.stream({"messages": [human]}, config=config,
                                    context=TurnPolicy(allow_orders), stream_mode="updates"):
-            for node in update.values():
-                for message in node["messages"]:
-                    show(message)
+            if show is not None:
+                for node in update.values():
+                    for message in node["messages"]:
+                        show(message)
         return graph.get_state(config).values["messages"]
     except Exception:
         raise RuntimeError("Turn stopped before a confirmed final response. Simulated writes may have completed. Inspect existing orders before any retry.") from None
