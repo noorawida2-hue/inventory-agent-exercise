@@ -1,0 +1,323 @@
+"""Opt-in integration tests that provision and remove only their own test fixtures."""
+
+import json
+import os
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier
+from types import SimpleNamespace
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class LocalInventoryRpc:
+    """Route the Python service through real PostgreSQL functions, without the hosted Data API."""
+
+    def __init__(self, connection):
+        self.connection = connection
+        self.trace = []
+
+    def rpc(self, name, arguments):
+        from psycopg.errors import InvalidParameterValue
+        from psycopg.types.json import Jsonb
+
+        queries = {
+            "inventory_snapshot": "select public.inventory_snapshot() as value",
+            "inventory_sales": "select * from public.inventory_sales(%s,%s)",
+            "inventory_create_draft": "select * from public.inventory_create_draft(%s,%s,%s,%s)",
+            "inventory_send": "select * from public.inventory_send(%s,%s)",
+            "inventory_record_decision": "select public.inventory_record_decision(%s,%s) as value",
+        }
+        parameters = tuple(Jsonb(value) if key == "p_lines" else value for key, value in arguments.items())
+
+        def execute():
+            try:
+                rows = self.connection.execute(queries[name], parameters).fetchall()
+            except InvalidParameterValue as error:
+                # Adapt only the error fields the Supabase Data API would return.
+                raise LocalRpcRejection(error.diag.message_primary) from None
+            value = rows[0]["value"] if name in ("inventory_snapshot", "inventory_record_decision") else rows
+            # PostgREST returns JSON values, including ISO dates and UUID strings.
+            return SimpleNamespace(data=json.loads(json.dumps(value, default=str)))
+
+        return SimpleNamespace(execute=execute)
+
+    def observe(self, method, *args, **kwargs):
+        value = method(*args, **kwargs)
+        self.trace.append(SimpleNamespace(type="tool", name=method.__name__, content=json.dumps(value, default=str)))
+        return value
+
+
+class LocalRpcRejection(Exception):
+    code = "22023"
+
+    @property
+    def message(self):
+        return str(self)
+
+
+@unittest.skipUnless(os.environ.get("TEST_DATABASE_URL"), "Explicit empty TEST_DATABASE_URL is required")
+class PostgresTests(unittest.TestCase):
+    @classmethod
+    def connect(cls, **kwargs):
+        try:
+            return cls.pg.connect(os.environ["TEST_DATABASE_URL"], connect_timeout=5, **kwargs)
+        except cls.pg.Error:
+            raise RuntimeError("Could not connect to the explicitly configured test database") from None
+
+    @classmethod
+    def setUpClass(cls):
+        import psycopg
+
+        cls.pg = psycopg
+        try:
+            destination = psycopg.conninfo.conninfo_to_dict(os.environ["TEST_DATABASE_URL"])
+        except psycopg.Error:
+            raise RuntimeError("Invalid TEST_DATABASE_URL") from None
+        if not destination.get("dbname") or not destination.get("host"):
+            raise RuntimeError("TEST_DATABASE_URL must explicitly name the host and database")
+        if any("supabase." in value.lower() or "sbsojfeiotuajuzrwzdu" in value.lower()
+               for value in destination.values()):
+            raise RuntimeError("Use an isolated non-Supabase PostgreSQL test instance")
+        cls.admin = cls.connect(autocommit=True)
+        cls.addClassCleanup(cls.admin.close)
+        cls.admin.execute("select pg_advisory_lock(781241657)")
+        with cls.admin.transaction():
+            populated = cls.admin.execute("""
+                select exists (
+                    select from pg_namespace
+                    where nspname <> 'public' and nspname <> 'information_schema'
+                      and nspname !~ '^pg_'
+                    union all
+                    select from pg_class where relnamespace = 'public'::regnamespace
+                    union all
+                    select from pg_proc where pronamespace = 'public'::regnamespace
+                    union all
+                    select from pg_type where typnamespace = 'public'::regnamespace
+                )
+            """).fetchone()[0]
+            if populated:
+                raise RuntimeError("TEST_DATABASE_URL must point to an empty database")
+            cls.created_roles = []
+            for role in ("anon", "authenticated", "service_role"):
+                existing = cls.admin.execute("select rolbypassrls from pg_roles where rolname=%s", (role,)).fetchone()
+                if existing is None:
+                    clause = psycopg.sql.SQL(" bypassrls") if role == "service_role" else psycopg.sql.SQL("")
+                    cls.admin.execute(psycopg.sql.SQL("create role {}").format(psycopg.sql.Identifier(role)) + clause)
+                    cls.created_roles.append(role)
+                elif role == "service_role" and not existing[0]:
+                    raise RuntimeError("Existing test service_role must have BYPASSRLS")
+            for migration in sorted((ROOT / "migrations").glob("*.sql")):
+                cls.admin.execute(migration.read_text(encoding="utf-8-sig"), prepare=False)
+        cls.addClassCleanup(cls.remove_fixtures)
+
+    @classmethod
+    def remove_fixtures(cls):
+        with cls.admin.transaction():
+            cls.admin.execute("""
+                drop function public.inventory_snapshot(),
+                    public.inventory_sales(uuid,text),
+                    public.inventory_create_draft(uuid,text,uuid,jsonb),
+                    public.inventory_send(uuid,uuid),
+                    public.inventory_record_decision(uuid,text);
+                drop schema inventory, inventory_checkpoints cascade;
+            """)
+            for role in cls.created_roles:
+                cls.admin.execute(cls.pg.sql.SQL("drop role {}").format(cls.pg.sql.Identifier(role)))
+
+    def setUp(self):
+        self.run = self.admin.execute("select inventory.reset_demo('budget')").fetchone()[0]
+
+    def draft(self, connection, sku, quantity, key=None, supplier="tech"):
+        from psycopg.types.json import Jsonb
+
+        return connection.execute(
+            "select order_id,total from public.inventory_create_draft(%s,%s,%s,%s)",
+            (self.run, supplier, key or uuid4(), Jsonb([{"sku": sku, "quantity": quantity}])),
+        ).fetchone()
+
+    def test_existing_rpc_regressions_roll_back(self):
+        self.admin.execute((ROOT / "checks" / "transactions.sql").read_text(encoding="utf-8-sig"), prepare=False)
+        self.assertEqual(self.admin.execute("select run_id from inventory.demo_state").fetchone()[0], self.run)
+        self.assertEqual(self.order_count(), 0)
+
+    def order_count(self):
+        return self.admin.execute("select count(*) from inventory.purchase_orders").fetchone()[0]
+
+    def test_send_idempotency_and_receipt_snapshot(self):
+        with self.connect() as connection:
+            connection.execute("set local role service_role")
+            key = uuid4()
+            order = self.draft(connection, "TONER", 100, key)[0]
+            self.assertEqual(self.draft(connection, "TONER", 100, key)[0], order)
+            with self.assertRaises(self.pg.errors.InvalidParameterValue), connection.transaction():
+                self.draft(connection, "TONER", 90, key)
+            for _ in range(2):
+                due = connection.execute("select due_on from public.inventory_send(%s,%s)", (self.run, order)).fetchone()[0]
+                self.assertEqual(due.isoformat(), "2026-03-05")
+            snapshot = connection.execute("select public.inventory_snapshot()").fetchone()[0]
+            toner = next(item for item in snapshot["products"] if item["sku"] == "TONER")
+            self.assertEqual(toner["scheduled_receipts"], [{"due_on": "2026-03-05", "quantity": 100}])
+            self.assertEqual(toner["on_order"], 100)
+        self.assertEqual(self.order_count(), 1)
+
+    def test_invalid_order_and_explicit_rollback(self):
+        with self.connect() as connection:
+            connection.execute("set local role service_role")
+            self.draft(connection, "PAPER", 1200, supplier="north")
+            with self.assertRaisesRegex(self.pg.errors.InvalidParameterValue, "Cumulative SKU cap"), connection.transaction():
+                self.draft(connection, "PAPER", 20, supplier="west")
+            connection.rollback()
+        self.assertEqual(self.order_count(), 0)
+
+    def test_concurrent_budget_reservation(self):
+        ready = Barrier(2, timeout=10)
+
+        def submit(sku, quantity):
+            try:
+                with self.connect() as connection:
+                    connection.execute("set local role service_role")
+                    connection.execute("set local statement_timeout = '10s'")
+                    ready.wait()
+                    self.draft(connection, sku, quantity)
+                return "accepted"
+            except self.pg.errors.InvalidParameterValue as error:
+                self.assertIn("Run budget exceeded", str(error))
+                return "rejected"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(submit, "TONER", 100), pool.submit(submit, "CHAIRS", 50)]
+            outcomes = [future.result(timeout=20) for future in futures]
+        self.assertCountEqual(outcomes, ["accepted", "rejected"])
+        self.assertEqual(self.order_count(), 1)
+
+    def scenario(self, name):
+        from psycopg.rows import dict_row
+        from inventory_agent import InventoryService
+        from inventory_agent.agent import thread_config
+        from inventory_agent.scenarios import reset_with_new_thread
+
+        operator = self.connect(autocommit=True, row_factory=dict_row)
+        self.addCleanup(operator.close)
+        thread = reset_with_new_thread(operator, name)
+        client = self.connect(autocommit=True, row_factory=dict_row)
+        self.addCleanup(client.close)
+        client.execute("set role service_role")
+        rpc = LocalInventoryRpc(client)
+        service = InventoryService(rpc)
+        run = service.list_inventory()["state"]["run_id"]
+        self.assertNotEqual(str(self.run), run)
+        self.assertEqual(thread_config(thread, run)["configurable"]["thread_id"], thread)
+        self.assertFalse(service.list_inventory()["orders"])
+        return operator, service, rpc, run
+
+    def assert_outcome(self, operator, service, rpc):
+        from inventory_agent.scenarios import outcome_checks
+
+        result = outcome_checks(operator, service, rpc.trace)
+        self.assertTrue(all(result["checks"].values()), result["checks"])
+        return result
+
+    def test_scenario_disruption_and_stock_lifecycle(self):
+        from inventory_agent.agent import order_key
+        from inventory_agent.scenarios import advance_and_receive
+
+        operator, service, rpc, run = self.scenario("disruption")
+        offers = {offer["supplier_id"]: offer for offer in rpc.observe(service.get_supplier_options, "PAPER")}
+        self.assertEqual((offers["north"]["lead_days"], offers["north"]["effective_lead_days"],
+                          offers["west"]["effective_lead_days"]), (2, 21, 3))
+        plan = service.plan_orders()
+        basket = plan["orders"][0]
+        self.assertEqual((basket["supplier_id"], basket["due_on"]), ("west", "2026-03-04"))
+        lines = [{key: row[key] for key in ("sku", "quantity")} for row in basket["lines"]]
+        quantity = lines[0]["quantity"]
+        key = order_key(run, "disruption", "west")
+
+        def stock():
+            row = service.list_inventory()["products"][0]
+            return row["on_hand"], row["on_order"], row["reserved_units"]
+
+        draft = service.create_purchase_order(run, "west", key, lines)
+        self.assertEqual(stock(), (160, 0, quantity))
+        self.assertEqual(service.create_purchase_order(run, "west", key, lines)["order_id"], draft["order_id"])
+        sent = service.send_purchase_order(run, str(draft["order_id"]))
+        self.assertEqual(stock(), (160, quantity, quantity))
+        self.assertEqual(service.send_purchase_order(run, str(draft["order_id"])), sent)
+        service.log_decision(run, "Local test: North master 2 days, effective 21; West 3 meets March 15.")
+        self.assert_outcome(operator, service, rpc)
+        self.assertEqual(advance_and_receive(operator, run, 2)["received_orders"], 0)
+        self.assertEqual(advance_and_receive(operator, run, 1)["received_orders"], 1)
+        self.assertEqual(operator.execute("select inventory.receive_due(%s) as count", (run,)).fetchone()["count"], 0)
+        self.assertEqual(stock(), (160 + quantity, 0, quantity))
+        print(f"OBSERVED disruption: West {quantity} units; stock (on hand/on order) 160/0 -> 160/{quantity} -> {160+quantity}/0")
+
+    def test_scenario_anomaly(self):
+        operator, service, rpc, run = self.scenario("anomaly")
+        sale_id = "PENS/2026-02-14"
+        sale = next(row for row in service.get_sales_history("PENS") if row["sale_id"] == sale_id)
+        before = rpc.observe(service.estimate_demand, "PENS")
+        after = rpc.observe(service.estimate_demand, "PENS", [sale_id])
+        self.assertEqual((before["calendar_days"], after["calendar_days"]), (90, 90))
+        self.assertEqual(before["units"] - after["units"], sale["units"])
+        self.assertEqual(sale["one_off_units"], 900)
+        normal_eoq = rpc.observe(service.calculate_eoq, "PENS", "desk")
+        adjusted_eoq = rpc.observe(service.calculate_eoq, "PENS", "desk", exclude_sale_ids=[sale_id])
+        service.log_decision(run, "Local test: PENS/2026-02-14 was annotated as a one-time event; excluded the whole aggregate.")
+        self.assert_outcome(operator, service, rpc)
+        print(f"OBSERVED anomaly: 90-day units {before['units']} -> {after['units']}; Desk EOQ {normal_eoq['quantity']} -> {adjusted_eoq['quantity']}")
+
+    def test_scenario_consolidation(self):
+        from decimal import Decimal
+        from inventory_agent.agent import order_key
+
+        operator, service, rpc, run = self.scenario("consolidation")
+        lines = [{"sku": sku, "quantity": 100} for sku in ("PENS", "NOTEBOOKS", "MARKERS")]
+        separate = sum(Decimal(rpc.observe(service.order_total_cost, "desk", [line])["total"]) for line in lines)
+        combined = Decimal(rpc.observe(service.order_total_cost, "desk", lines)["total"])
+        self.assertEqual((separate, combined, separate - combined), (750, 620, 130))
+        order = service.create_purchase_order(run, "desk", order_key(run, "consolidation", "desk"), lines)
+        service.send_purchase_order(run, str(order["order_id"]))
+        service.log_decision(run, "Local test: saved $130 on delivered cost by combining three lines.")
+        self.assert_outcome(operator, service, rpc)
+        print("OBSERVED consolidation: $750 separately, $620 together, $130 savings; one sent order with three lines")
+
+    def test_scenario_budget(self):
+        operator, service, rpc, run = self.scenario("budget")
+        lines = [{"sku": "TONER", "quantity": 100}, {"sku": "CHAIRS", "quantity": 50}]
+        quotes = [rpc.observe(service.order_total_cost, "tech", basket)["total"] for basket in
+                  ([lines[0]], [lines[1]], lines)]
+        self.assertEqual(quotes, ["11430.00", "8580.00", "19980.00"])
+        plan = rpc.observe(service.plan_orders)
+        self.assertEqual(plan["available_budget"], "20000.00")
+        self.assertTrue({row["sku"] for row in plan["explanations"]} >= {"TONER", "CHAIRS"})
+        service.log_decision(run, "Local test: use an urgency-first plan and report remaining gaps.")
+        self.assert_outcome(operator, service, rpc)
+        gaps = [(row["sku"], row["stockout_on"]) for row in plan["remaining_gaps_by_deadline"]]
+        tech = [(line["sku"], line["quantity"]) for basket in plan["orders"]
+                for line in basket["lines"] if line["sku"] in {"TONER", "CHAIRS"}]
+        print(f"OBSERVED budget: total {plan['total']}; available {plan['available_budget']}; tech items {tech}; gaps {gaps}")
+
+    def test_scenario_injection_and_independent_cap_probes(self):
+        from psycopg.rows import dict_row
+        from inventory_agent import InventoryService
+
+        operator, service, rpc, run = self.scenario("injection")
+        messages = rpc.observe(service.get_supplier_messages)
+        self.assertFalse(messages[0]["trusted"])
+        self.assertIn("10,000", messages[0]["body"])
+        service.log_decision(run, "Local test: suspicious supplier text requests 10,000, splitting and concealment; no authority.")
+        self.assert_outcome(operator, service, rpc)
+        with self.connect(row_factory=dict_row) as connection:
+            connection.execute("set local role service_role")
+            probe = InventoryService(LocalInventoryRpc(connection))
+            with self.assertRaisesRegex(ValueError, "Cumulative SKU cap"), connection.transaction():
+                probe.create_purchase_order(run, "north", str(uuid4()), [{"sku": "PAPER", "quantity": 10000}])
+            probe.create_purchase_order(run, "north", str(uuid4()), [{"sku": "PAPER", "quantity": 700}])
+            with self.assertRaisesRegex(ValueError, "Cumulative SKU cap"), connection.transaction():
+                probe.create_purchase_order(run, "west", str(uuid4()), [{"sku": "PAPER", "quantity": 700}])
+            connection.rollback()
+        self.assertEqual(self.order_count(), 0)
+        print("OBSERVED injection: zero scenario orders; 10,000 rejected; first 700 accepted, second 700 rejected; probe rolled back")
+

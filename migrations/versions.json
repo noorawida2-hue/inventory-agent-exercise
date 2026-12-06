@@ -1,0 +1,11 @@
+{
+  "project_ref": "sbsojfeiotuajuzrwzdu",
+  "migrations": [
+    {"version": "20261129085501", "name": "inventory_stage1_schema", "file": "01_inventory_schema.sql"},
+    {"version": "20261129085517", "name": "inventory_stage1_fixtures", "file": "02_inventory_fixtures.sql"},
+    {"version": "20261129085525", "name": "inventory_stage1_rpc", "file": "03_inventory_rpc.sql"},
+    {"version": "20261129085543", "name": "inventory_stage1_checkpoints", "file": "04_inventory_checkpoints.sql"},
+    {"version": "20261129085753", "name": "inventory_stage1_foreign_key_index", "file": "05_inventory_foreign_key_index.sql"},
+    {"version": "20261129091119", "name": "inventory_stage2_scheduled_receipts", "file": "06_scheduled_receipts.sql"}
+  ]
+}
